@@ -3,13 +3,15 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { useStorefrontProducts } from "@/lib/hooks/useStorefrontProducts";
+import { useCatalogAvailable } from "@/lib/catalog/CatalogProvider";
 import { ProductCard } from "@/components/products/ProductCard";
 import { GoldDivider } from "@/components/ui/GoldDivider";
 import { FadeIn, StaggerContainer, StaggerItem } from "@/components/ui/FadeIn";
 
 export function BestSellers() {
   const { bestSellers } = useStorefrontProducts();
-  if (!bestSellers.length) return null;
+  const catalogAvailable = useCatalogAvailable();
+  if (!catalogAvailable || !bestSellers.length) return null;
 
   return (
     <section style={{ backgroundColor: "#F5F0E8" }}>

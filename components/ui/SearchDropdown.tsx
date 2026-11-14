@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Search, X, ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useStorefrontProducts } from "@/lib/hooks/useStorefrontProducts";
+import { useCatalogAvailable } from "@/lib/catalog/CatalogProvider";
 import { formatPrice } from "@/lib/utils/formatPrice";
 
 const S = {
@@ -20,6 +21,7 @@ type Props = {
 export function SearchDropdown({ onClose }: Props) {
   const router = useRouter();
   const { all: products } = useStorefrontProducts();
+  const catalogAvailable = useCatalogAvailable();
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -205,8 +207,14 @@ export function SearchDropdown({ onClose }: Props) {
 
           {query.trim() && results.length === 0 && (
             <div style={{ padding: "24px 18px", textAlign: "center" }}>
-              <p style={{ ...S.d, fontSize: 18, fontWeight: 300, color: "#1A1A18", marginBottom: 6 }}>No results for &ldquo;{query}&rdquo;</p>
-              <p style={{ ...S.b, fontSize: 13, color: "#6B6B63" }}>Try a different search term or browse all fragrances.</p>
+              {catalogAvailable ? (
+                <>
+                  <p style={{ ...S.d, fontSize: 18, fontWeight: 300, color: "#1A1A18", marginBottom: 6 }}>No results for &ldquo;{query}&rdquo;</p>
+                  <p style={{ ...S.b, fontSize: 13, color: "#6B6B63" }}>Try a different search term or browse all fragrances.</p>
+                </>
+              ) : (
+                <p role="status" style={{ ...S.b, fontSize: 13, color: "#6B6B63" }}>Product search is temporarily unavailable. Please try again shortly.</p>
+              )}
             </div>
           )}
         </AnimatePresence>

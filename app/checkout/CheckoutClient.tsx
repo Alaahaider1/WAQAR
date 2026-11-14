@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Check, Banknote, ChevronDown, ShoppingBag, ArrowLeft, Lock } from "lucide-react";
 import { useCartStore } from "@/lib/store/cartStore";
-import { useCatalogProducts } from "@/lib/catalog/CatalogProvider";
+import { useCatalogAvailable, useCatalogProducts } from "@/lib/catalog/CatalogProvider";
 import { formatPrice } from "@/lib/utils/formatPrice";
 import { GoldDivider } from "@/components/ui/GoldDivider";
 import { placeOrderAction } from "@/src/actions/order.actions";
@@ -65,6 +65,7 @@ function FormField({ field, value, error, onChange }: { field: Field; value: str
 export function CheckoutClient() {
   const { items: storedItems, clearCart, couponCode } = useCartStore();
   const catalogProducts = useCatalogProducts();
+  const catalogAvailable = useCatalogAvailable();
   const productsById = new Map(catalogProducts.flatMap((product) => [
     [product.databaseId, product] as const,
     [product.id, product] as const, // resolve legacy carts that stored slugs
@@ -103,7 +104,7 @@ export function CheckoutClient() {
   const total = subtotal - discount + shipping;
 
   useEffect(() => {
-    if (!couponCode) {
+    if (!catalogAvailable || !couponCode) {
       return;
     }
     let active = true;
@@ -118,7 +119,7 @@ export function CheckoutClient() {
       setCouponError("");
     });
     return () => { active = false; };
-  }, [couponCode, subtotal]);
+  }, [catalogAvailable, couponCode, subtotal]);
 
   const set = (name: string, val: string) => {
     setSubmitError("");
@@ -276,6 +277,16 @@ export function CheckoutClient() {
         </div>
         <GoldDivider />
       </>
+    );
+  }
+
+  if (!catalogAvailable && storedItems.length > 0) {
+    return (
+      <div role="alert" style={{ maxWidth: 560, margin: "0 auto", padding: "120px 24px 80px", textAlign: "center" }}>
+        <h1 style={{ ...S.display, fontSize: 32, fontWeight: 300, color: "#1A1A18", marginBottom: 12 }}>Checkout is temporarily unavailable</h1>
+        <p style={{ ...S.body, fontSize: 14, color: "#6B6B63", lineHeight: 1.7 }}>We couldn’t load your product details, so your order cannot be reviewed right now. Your saved cart has not been changed. Please try again shortly.</p>
+        <button type="button" onClick={() => window.location.reload()} style={{ marginTop: 16, padding: "12px 24px", border: 0, background: "#1A1A18", color: "#FAFAF7", cursor: "pointer", ...S.mono, fontSize: 10, letterSpacing: "0.15em", textTransform: "uppercase" }}>Retry</button>
+      </div>
     );
   }
 

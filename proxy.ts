@@ -15,6 +15,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 import type { Database } from '@/src/types/database';
 
 export async function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+  const isAdminProductsPage = pathname === '/admin/products';
+  request.headers.delete('x-waqar-admin-products-timing');
+  if (isAdminProductsPage) {
+    request.headers.set('x-waqar-admin-products-timing', '1');
+  }
   let response = NextResponse.next({
     request: { headers: request.headers },
   });
@@ -45,11 +51,13 @@ export async function proxy(request: NextRequest) {
   // IMPORTANT: getUser() must be called to refresh the session token.
   // Never use getSession() here — it reads from the cookie without
   // verifying with the Supabase auth server.
+  const authStartedAt = performance.now();
   const {
     data: { user },
   } = await supabase.auth.getUser();
-
-  const { pathname } = request.nextUrl;
+  if (isAdminProductsPage) {
+    console.info('[admin-products-timing]', JSON.stringify({ stage: 'proxy-auth', durationMs: Math.round(performance.now() - authStartedAt) }));
+  }
 
   // ── /admin/* protection ──────────────────────────────────────────────────
   if (pathname.startsWith('/admin')) {

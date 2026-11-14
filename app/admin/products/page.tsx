@@ -4,11 +4,13 @@
  */
 
 import Link from "next/link";
+import { Suspense } from "react";
 import { createServerClient } from "@/src/lib/supabase/server";
 import { formatPrice } from "@/lib/utils/formatPrice";
 import { Plus, Eye, Pencil } from "lucide-react";
 import { updateProductStatusAction } from "@/src/actions/product.actions";
 import { DeleteProductButton } from "./DeleteProductButton";
+import { ProductsTiming } from "./ProductsTiming";
 
 type ProductRow = {
   id: string;
@@ -16,17 +18,12 @@ type ProductRow = {
   name: string;
   subtitle: string | null;
   base_price: number;
-  compare_at_price: number | null;
   status: string;
   is_best_seller: boolean;
   is_new: boolean;
   is_featured: boolean;
-  rating: number;
-  review_count: number;
-  created_at: string;
   categories?: Array<{ id: string; slug: string; name: string }> | { id: string; slug: string; name: string } | null;
-  product_images?: Array<{ url: string | null; position: number }>;
-  product_variants?: Array<{ id: string; sku: string; size: string; price: number; is_default: boolean; is_active: boolean }>;
+  product_images?: Array<{ position: number }>;
 };
 
 const S = {
@@ -47,36 +44,6 @@ export default async function AdminProductsPage({
   searchParams: Promise<{ status?: string; category?: string; q?: string }>;
 }) {
   const params = await searchParams;
-  const supabase = await createServerClient();
-
-  let query = supabase
-    .from("products")
-    .select(`
-      id, slug, name, subtitle, base_price, compare_at_price,
-      status, is_best_seller, is_new, is_featured,
-      rating, review_count, created_at,
-      categories!inner(id, slug, name),
-      product_images(url, position),
-      product_variants(id, sku, size, price, is_default)
-    `)
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false })
-    .limit(50);
-
-  if (params.status && params.status !== "all") {
-    query = query.eq("status", params.status as "published" | "draft" | "archived");
-  }
-  if (params.category && params.category !== "all") {
-    query = query.eq("categories.slug", params.category);
-  }
-
-  const { data: products, error } = await query;
-
-  if (error) {
-    console.error("Products query error:", error);
-  }
-
-  const rows = ((products ?? []) as unknown) as ProductRow[];
 
   const FILTERS = [
     { id: "all",       label: "All" },
@@ -87,6 +54,7 @@ export default async function AdminProductsPage({
 
   return (
     <div style={{ padding:"clamp(16px,3vw,32px)", display:"flex", flexDirection:"column", gap:20 }}>
+      <ProductsTiming />
       {/* Header */}
       <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", flexWrap:"wrap", gap:12 }}>
         <div>
@@ -110,10 +78,57 @@ export default async function AdminProductsPage({
             </Link>
           );
         })}
-        <span style={{ ...S.m, fontSize:9, letterSpacing:"0.1em", color:"#6B6B63", marginLeft:"auto", alignSelf:"center" }}>{rows.length} products</span>
       </div>
 
       {/* Table */}
+      <Suspense fallback={<ProductsTableLoading />}>
+        <ProductsTable status={params.status} category={params.category} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function getProducts(status?: string, category?: string) {
+  const supabase = await createServerClient();
+  let query = supabase
+    .from("products")
+    .select(`
+      id, slug, name, subtitle, base_price,
+      status, is_best_seller, is_new, is_featured,
+      categories!inner(id, slug, name),
+      product_images(position)
+    `, { count: "exact" })
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .order("position", { ascending: true, foreignTable: "product_images" })
+    .limit(1, { foreignTable: "product_images" })
+    .limit(50);
+
+  if (status && status !== "all") {
+    query = query.eq("status", status as "published" | "draft" | "archived");
+  }
+  if (category && category !== "all") {
+    query = query.eq("categories.slug", category);
+  }
+
+  const startedAt = performance.now();
+  const result = await query;
+  const queryMs = Math.round(performance.now() - startedAt);
+  console.info("[admin-products-timing]", JSON.stringify({ stage: "supabase-query", queryMs, rowCount: result.data?.length ?? 0, status: result.status }));
+
+  if (result.error) {
+    console.error("[admin-products] Supabase query failed", { code: result.error.code, message: result.error.message, status: result.status });
+    throw new Error(`Could not load products: ${result.error.message}`);
+  }
+  return { rows: (result.data ?? []) as unknown as ProductRow[], count: result.count ?? result.data?.length ?? 0 };
+}
+
+async function ProductsTable({ status, category }: { status?: string; category?: string }) {
+  const { rows, count } = await getProducts(status, category);
+  const renderStartedAt = performance.now();
+  const markup = (
+      <>
+      <div style={{ ...S.m, fontSize:9, letterSpacing:"0.1em", color:"#6B6B63", textAlign:"right" }} aria-live="polite">{count} products</div>
       <div style={{ backgroundColor:"#FAFAF7", border:"1px solid #EDE8DC", overflowX:"auto" }}>
         <table style={{ width:"100%", borderCollapse:"collapse", minWidth:700 }}>
           <thead>
@@ -134,13 +149,13 @@ export default async function AdminProductsPage({
               </td></tr>
             ) : rows.map((p: ProductRow, i: number) => {
               const cat = Array.isArray(p.categories) ? p.categories[0] : p.categories;
-              const img = (p.product_images ?? []).find((x) => x.position === 0) ?? p.product_images?.[0];
+              const hasImage = (p.product_images ?? []).length > 0;
               const status = p.status as string;
               return (
                 <tr key={p.id} style={{ borderBottom: i < rows.length - 1 ? "1px solid #EDE8DC" : "none" }}>
                   <td style={{ padding:"10px 14px", width:56 }}>
                     <div style={{ width:44 }}>
-                      {img?.url && <img src={img.url} alt={p.name} style={{ display:"block", width:"100%", height:"auto" }} />}
+                      {hasImage && <img src={`/api/admin/products/${encodeURIComponent(p.id)}/image`} alt={p.name} loading="lazy" decoding="async" style={{ display:"block", width:"100%", height:"auto" }} />}
                     </div>
                   </td>
                   <td style={{ padding:"10px 14px", maxWidth:180 }}>
@@ -188,6 +203,12 @@ export default async function AdminProductsPage({
           </tbody>
         </table>
       </div>
-    </div>
+      </>
   );
+  console.info("[admin-products-timing]", JSON.stringify({ stage: "server-render-preparation", preparationMs: Math.round(performance.now() - renderStartedAt), rowCount: rows.length }));
+  return markup;
+}
+
+function ProductsTableLoading() {
+  return <div role="status" aria-live="polite" style={{ minHeight: 280, display: "grid", placeItems: "center", border: "1px solid #EDE8DC", background: "#FAFAF7", color: "#6B6B63", fontFamily: "'DM Sans',system-ui,sans-serif" }}>Loading products…</div>;
 }

@@ -6,7 +6,7 @@ import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { ToastContainer } from "@/components/ui/Toast";
 import { CatalogProvider } from "@/lib/catalog/CatalogProvider";
-import { fetchStorefrontCatalog } from "@/lib/catalog/server";
+import { fetchStorefrontCatalog, StorefrontCatalogQueryError } from "@/lib/catalog/server";
 import { getPublicSettingsAction } from "@/src/actions/settings.actions";
 
 export const metadata: Metadata = {
@@ -35,8 +35,21 @@ export default async function RootLayout({
   // Render per request while keeping the shared storefront data explicitly cached.
   // This prevents build workers from issuing the live catalog query in parallel.
   await connection();
-  const [products, settingsResult] = await Promise.all([
-    fetchStorefrontCatalog(),
+  const [catalogResult, settingsResult] = await Promise.all([
+    fetchStorefrontCatalog().then(
+      (products) => ({ products, available: true }),
+      (error: unknown) => {
+        if (!(error instanceof StorefrontCatalogQueryError)) throw error;
+        console.error("[root-layout] storefront catalog unavailable", {
+          stage: "catalog-query",
+          page: error.page,
+          queryMs: error.queryMs,
+          code: error.code,
+          message: error.databaseMessage,
+        });
+        return { products: [], available: false };
+      },
+    ),
     getPublicSettingsAction(),
   ]);
   const pixelId = settingsResult.success ? settingsResult.data.metaPixelId?.trim() : undefined;
@@ -47,7 +60,7 @@ export default async function RootLayout({
   return (
     <html lang="en" style={{ colorScheme: "light" }}>
       <body className="min-h-screen flex flex-col bg-ivory text-charcoal antialiased">
-        <CatalogProvider products={products}>
+        <CatalogProvider products={catalogResult.products} available={catalogResult.available}>
           <Navbar />
           <main className="flex-1">{children}</main>
           <Footer />

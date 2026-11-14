@@ -10,12 +10,31 @@ import { UgcVideoRepository } from '@/src/repositories/ugc-video.repository';
 import type { Category, CustomerFeedbackImage, PublicUgcVideo } from '@/src/types/domain';
 import { NotFoundError } from '@/src/lib/errors';
 import { createHash } from 'node:crypto';
+import { fetchRemainingCatalogPages } from './pagination';
 
 // Keep each persistent Data Cache value small. The shared layout still needs
 // the complete listing for storefront search/cart consumers, but caching the
 // entire result as one value can exceed Next.js's 2 MB per-entry limit.
-const CATALOG_PAGE_SIZE = 8;
+const CATALOG_PAGE_SIZE = 24;
 const CATALOG_CACHE_BATCH_SIZE = 4;
+
+export class StorefrontCatalogQueryError extends Error {
+  readonly page: number;
+  readonly queryMs: number;
+  readonly code: string | null;
+  readonly databaseMessage: string;
+
+  constructor(page: number, queryMs: number, cause: unknown) {
+    const detail = cause && typeof cause === 'object' ? cause as { code?: unknown; message?: unknown } : null;
+    const message = typeof detail?.message === 'string' ? detail.message : String(cause);
+    super(`Storefront catalog query failed for page ${page}`, { cause });
+    this.name = 'StorefrontCatalogQueryError';
+    this.page = page;
+    this.queryMs = queryMs;
+    this.code = typeof detail?.code === 'string' ? detail.code : null;
+    this.databaseMessage = message;
+  }
+}
 
 function getCatalogImageUrl(slug: string, source: string | null, index = 0): string {
   if (!source?.startsWith('data:image/')) return source ?? '';
@@ -27,13 +46,25 @@ function getCachedStorefrontCatalogPage(page: number) {
   return unstable_cache(
     async () => {
       const supabase = createPublicClient();
-      const { data, error } = await supabase
-        .from('storefront_products')
-        .select('id, slug, name, subtitle, category_slug, default_variant_id, default_variant_sku, default_variant_price, base_price, compare_at_price, default_variant_size, primary_image_url, description, is_best_seller, is_new, is_featured, rating, review_count, available_quantity, allow_backorder')
-        .order('created_at', { ascending: false })
-        .range(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE - 1);
+      const startedAt = performance.now();
+      let result;
+      try {
+        result = await supabase
+          .from('storefront_products')
+          .select('id, slug, name, subtitle, category_slug, default_variant_id, default_variant_sku, default_variant_price, base_price, compare_at_price, default_variant_size, primary_image_url, description, is_best_seller, is_new, is_featured, rating, review_count, available_quantity, allow_backorder')
+          .order('created_at', { ascending: false })
+          .range(page * CATALOG_PAGE_SIZE, (page + 1) * CATALOG_PAGE_SIZE - 1);
+      } catch (error) {
+        throw new StorefrontCatalogQueryError(page, Math.round(performance.now() - startedAt), error);
+      }
 
-      if (error) throw new Error(`Failed to load storefront catalog: ${error.message}`);
+      const queryMs = Math.round(performance.now() - startedAt);
+      const { data, error } = result;
+      const proxiedImageCount = (data ?? []).filter((row) => row.primary_image_url?.startsWith('/api/storefront/product-image/')).length;
+      if (error) {
+        throw new StorefrontCatalogQueryError(page, queryMs, error);
+      }
+      console.info('[storefront-catalog-timing]', JSON.stringify({ stage: 'supabase-view-query', page, queryMs, rowCount: data?.length ?? 0, proxiedImageCount }));
       return (data ?? []).map((row) => {
         const product = rowToStorefrontProduct(row);
         const imageUrl = getCatalogImageUrl(row.slug, row.primary_image_url);
@@ -42,7 +73,7 @@ function getCachedStorefrontCatalogPage(page: number) {
         return product;
       });
     },
-    ['storefront-catalog-page-v3', String(CATALOG_PAGE_SIZE), String(page)],
+    ['storefront-catalog-page-v4', String(CATALOG_PAGE_SIZE), String(page)],
     { tags: ['storefront-catalog'], revalidate: 60 },
   );
 }
@@ -50,32 +81,12 @@ function getCachedStorefrontCatalogPage(page: number) {
 /** All published products for storefront listing, search, and home sections. */
 export async function fetchStorefrontCatalog(): Promise<StorefrontProduct[]> {
   const firstPage = await getCachedStorefrontCatalogPage(0)();
-  if (firstPage.length < CATALOG_PAGE_SIZE) return firstPage;
-
-  const products: StorefrontProduct[] = [...firstPage];
-
-  // Fetch bounded batches in parallel, stopping once a short page marks the
-  // end of the catalog. Do not request later pages unless the first page is
-  // full; small catalogs otherwise issue several expensive, guaranteed-empty
-  // view queries during every cache refresh.
-  for (let firstPageIndex = 1; ; firstPageIndex += CATALOG_CACHE_BATCH_SIZE) {
-    const pages = await Promise.all(
-      Array.from({ length: CATALOG_CACHE_BATCH_SIZE }, (_, offset) =>
-        getCachedStorefrontCatalogPage(firstPageIndex + offset)(),
-      ),
-    );
-
-    let reachedEnd = false;
-    for (const page of pages) {
-      products.push(...page);
-      if (page.length < CATALOG_PAGE_SIZE) {
-        reachedEnd = true;
-        break;
-      }
-    }
-
-    if (reachedEnd) return products;
-  }
+  return fetchRemainingCatalogPages(
+    firstPage,
+    (page) => getCachedStorefrontCatalogPage(page)(),
+    CATALOG_PAGE_SIZE,
+    CATALOG_CACHE_BATCH_SIZE,
+  );
 }
 
 const getCachedFeaturedCategories = unstable_cache(

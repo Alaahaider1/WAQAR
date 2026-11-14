@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, SlidersHorizontal, X, ChevronLeft, ChevronRight, ArrowUpDown } from "lucide-react";
 import { useStorefrontProducts } from "@/lib/hooks/useStorefrontProducts";
+import { useCatalogAvailable } from "@/lib/catalog/CatalogProvider";
 import { ProductCard } from "@/components/products/ProductCard";
 import { PageHero } from "@/components/ui/PageHero";
 import { GoldDivider } from "@/components/ui/GoldDivider";
@@ -35,6 +36,7 @@ export default function ProductsPageClient({ categories }: { categories: Collect
   const pathname = usePathname();
   const router = useRouter();
   const { all: products } = useStorefrontProducts();
+  const catalogAvailable = useCatalogAvailable();
   const collections = useMemo(
     () => [{ id: "all", label: "All Fragrances" }, ...categories],
     [categories]
@@ -100,6 +102,17 @@ export default function ProductsPageClient({ categories }: { categories: Collect
 
   const currentSort = SORT_OPTIONS.find((s) => s.id === sort) ?? SORT_OPTIONS[0];
   const currentCategory = collections.find((c) => c.id === category) ?? collections[0];
+
+  if (!catalogAvailable) {
+    return (
+      <>
+        <PageHero eyebrow="Our Collections" title="All Fragrances" subtitle="Explore the WAQAR collection." />
+        <div role="alert" style={{ maxWidth: 720, margin: "0 auto", padding: "80px 24px", textAlign: "center" }}>
+          <p style={{ ...S.body, fontSize: 15, color: "#6B6B63", lineHeight: 1.7 }}>Product listings are temporarily unavailable. Please try again shortly.</p>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>

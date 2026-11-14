@@ -32,7 +32,6 @@ export default async function AdminDashboardPage() {
     customersResult,
     revenueResult,
     lowStockResult,
-    bestSellersResult,
     recentOrdersResult,
   ] = await Promise.all([
     supabase.from('products').select('id', { count: 'exact', head: true }).eq('status', 'published').is('deleted_at', null),
@@ -40,7 +39,6 @@ export default async function AdminDashboardPage() {
     supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'customer').is('deleted_at', null),
     supabase.from('orders').select('total').eq('payment_status', 'paid'),
     supabase.from('admin_inventory_status').select('*').eq('is_low_stock', true).limit(5),
-    supabase.from('products').select('id, name, base_price, is_best_seller').eq('status', 'published').eq('is_best_seller', true).order('review_count', { ascending: false }).limit(5),
     supabase.from('admin_order_summary').select('*').order('created_at', { ascending: false }).limit(5),
   ]);
 
@@ -50,7 +48,6 @@ export default async function AdminDashboardPage() {
   const pendingOrders = 0; // lightweight — skip second query for now
   const totalRevenue = (revenueResult.data ?? []).reduce((s, o) => s + Number(o.total), 0);
   const lowStock = lowStockResult.data ?? [];
-  const bestSellers = bestSellersResult.data ?? [];
   const recentOrders = recentOrdersResult.data ?? [];
 
   const stats = [
@@ -188,26 +185,6 @@ export default async function AdminDashboardPage() {
             </div>
           )}
 
-          {/* Best selling */}
-          <div style={{ backgroundColor:"#FAFAF7", border:"1px solid #EDE8DC", padding:"16px 20px" }}>
-            <h2 style={{ ...S.d, fontSize:18, fontWeight:300, color:"#1A1A18", margin:"0 0 14px" }}>Best Selling</h2>
-            {bestSellers.length === 0
-              ? <p style={{ ...S.b, fontSize:13, color:"#6B6B63" }}>No best sellers flagged yet.</p>
-              : (
-                <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-                  {bestSellers.map((p,i) => (
-                    <div key={p.id} style={{ display:"flex", alignItems:"center", gap:10 }}>
-                      <span style={{ ...S.m, fontSize:10, color:"#EDE8DC", width:16, flexShrink:0, textAlign:"center" }}>{i+1}</span>
-                      <div style={{ flex:1, minWidth:0 }}>
-                        <p style={{ ...S.b, fontSize:12, fontWeight:500, color:"#1A1A18", margin:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{p.name}</p>
-                        <p style={{ ...S.m, fontSize:9, color:"#B8965A", margin:0 }}>{formatPrice(Number(p.base_price))}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )
-            }
-          </div>
         </div>
       </div>
 
