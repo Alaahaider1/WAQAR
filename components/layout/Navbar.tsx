@@ -19,6 +19,7 @@ const navLinks = [
   { href: "/products", label: "Collections" },
   { href: "/products?category=summer", label: "Summer" },
   { href: "/products?category=winter", label: "WINTER" },
+  { href: "/products?category=women", label: "WOMEN" },
   { href: "/contact", label: "Contact" },
 ];
 

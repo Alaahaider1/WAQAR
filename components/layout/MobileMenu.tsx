@@ -8,6 +8,7 @@ import { useEffect } from "react";
 const navLinks = [
   { href: "/", label: "Home" },
   { href: "/products", label: "Collections" },
+  { href: "/products?category=women", label: "Women's Collection" },
   { href: "/products", label: "Best Sellers" },
   { href: "/products?category=bundle", label: "Gift Sets" },
   { href: "/contact", label: "Contact" },

@@ -51,6 +51,7 @@ const CATEGORIES = [
   { slug: 'summer', name: 'Summer Collection', position: 0 },
   { slug: 'winter', name: 'Winter Collection', position: 1 },
   { slug: 'bundle', name: 'Gift Sets & Bundles', position: 2 },
+  { slug: 'women', name: "Women's Collection", position: 3 },
 ];
 
 function mapCategory(cat) {

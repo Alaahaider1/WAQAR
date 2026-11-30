@@ -4,6 +4,7 @@ import { useState, useRef } from "react";
 import { motion } from "framer-motion";
 import { Upload, X, Plus, ImageIcon, ChevronLeft, ChevronRight, Star } from "lucide-react";
 import { normalizeSizeLabel, parseSizeMilliliters } from "@/lib/catalog/sizeLabels";
+import type { Category } from "@/src/types/domain";
 
 const S = { d:{fontFamily:"'Cormorant Garamond',Georgia,serif"}, b:{fontFamily:"'DM Sans',system-ui,sans-serif"}, m:{fontFamily:"'DM Mono',monospace"} } as const;
 
@@ -12,7 +13,7 @@ export type ProductFormData = {
   subtitle: string;
   description: string;
   longDescription: string;
-  category: "summer" | "winter" | "bundle";
+  category: string;
   originalPrice?: number;
   discount: number;
   stock: number;
@@ -71,7 +72,7 @@ function Textarea({ value, onChange, placeholder, rows=3 }: { value:string; onCh
   );
 }
 
-export function ProductForm({ initial={}, onSubmit, submitLabel, loading }: { initial?:Partial<ProductFormData>; onSubmit:(d:ProductFormData)=>void; submitLabel:string; loading?:boolean }) {
+export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loading }: { initial?:Partial<ProductFormData>; categories: Category[]; onSubmit:(d:ProductFormData)=>void; submitLabel:string; loading?:boolean }) {
   const [form, setForm] = useState<ProductFormData>({...EMPTY,...initial, variants:initial.variants ?? EMPTY.variants});
   const [errors, setErrors] = useState<Partial<Record<keyof ProductFormData,string>>>({});
   const [images, setImages] = useState<string[]>(
@@ -271,9 +272,9 @@ export function ProductForm({ initial={}, onSubmit, submitLabel, loading }: { in
             <label style={{ ...S.m, fontSize:9, letterSpacing:"0.18em", textTransform:"uppercase" as const, color:"#6B6B63", display:"block", marginBottom:5 }}>Category</label>
             <select value={form.category} onChange={e=>set("category",e.target.value as ProductFormData["category"])}
               style={{ padding:"10px 13px", border:"1px solid #EDE8DC", backgroundColor:"#FAFAF7", ...S.b, fontSize:13, color:"#1A1A18", outline:"none", cursor:"pointer", width:"100%", appearance:"none" as const }}>
-              <option value="summer">Summer Collection</option>
-              <option value="winter">Winter Collection</option>
-              <option value="bundle">Bundles / Gift Sets</option>
+              {categories.map((category) => (
+                <option key={category.id} value={category.slug}>{category.name}</option>
+              ))}
             </select>
           </div>
           <div>

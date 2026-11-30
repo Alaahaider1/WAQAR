@@ -61,7 +61,7 @@ export function AdminEditProductClient({
       <h1 style={{ fontFamily:"'Cormorant Garamond',Georgia,serif", fontSize:"clamp(22px,4vw,32px)", fontWeight:300, color:"#1A1A18", margin:"0 0 24px" }}>
         Edit: <em>{initial.name}</em>
       </h1>
-      <ProductForm initial={initial} onSubmit={handleSubmit} submitLabel="Save Changes" loading={loading}/>
+      <ProductForm initial={initial} categories={categories} onSubmit={handleSubmit} submitLabel="Save Changes" loading={loading}/>
     </div>
   );
 }

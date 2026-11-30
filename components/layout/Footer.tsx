@@ -7,6 +7,7 @@ import { Globe, Mail, Phone } from "lucide-react";
 const collections = [
   { label: "Summer Collection", href: "/products?category=summer" },
   { label: "Winter Collection", href: "/products?category=winter" },
+  { label: "Women's Collection", href: "/products?category=women" },
   { label: "Best Sellers", href: "/products?filter=best-sellers" },
   { label: "Gift Sets", href: "/products?category=bundles" },
   { label: "New Arrivals", href: "/products?filter=new-arrivals" },

@@ -49,7 +49,7 @@ export function AdminAddProductClient({ categories }: { categories: Category[] }
       </Link>
       <p style={{ ...S.m, fontSize:9, letterSpacing:"0.25em", textTransform:"uppercase", color:"#6B6B63", marginBottom:4 }}>Product Management</p>
       <h1 style={{ ...S.d, fontSize:"clamp(22px,4vw,32px)", fontWeight:300, color:"#1A1A18", margin:"0 0 24px" }}>Add New Product</h1>
-      <ProductForm onSubmit={handleSubmit} submitLabel="Add Product" loading={loading}/>
+      <ProductForm categories={categories} onSubmit={handleSubmit} submitLabel="Add Product" loading={loading}/>
     </div>
   );
 }
