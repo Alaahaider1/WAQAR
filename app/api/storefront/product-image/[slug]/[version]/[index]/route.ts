@@ -50,7 +50,7 @@ export async function GET(
     return new Response(Buffer.from(image.base64.replace(/\s/g, ''), 'base64'), {
       headers: {
         'Content-Type': image.contentType,
-        'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400',
+        'Cache-Control': 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800',
         'X-Content-Type-Options': 'nosniff',
       },
     });
@@ -91,7 +91,7 @@ export async function GET(
   return new Response(imageBytes, {
     headers: {
       'Content-Type': match[1].toLowerCase(),
-      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
       'X-Content-Type-Options': 'nosniff',
     },
   });
