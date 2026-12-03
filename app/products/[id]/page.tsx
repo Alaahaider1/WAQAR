@@ -9,10 +9,6 @@ type Props = { params: Promise<{ id: string }> };
 // slug here fans out several Supabase relation queries per product during build.
 export const dynamicParams = true;
 
-export async function generateStaticParams() {
-  return [];
-}
-
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
   const product = await fetchProductBySlug(id);
