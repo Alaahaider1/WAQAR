@@ -50,6 +50,7 @@ export function formToProductInput(
       url,
       altText: idx === 0 ? form.name : '',
       position: idx,
+      ...(form.cloudinaryIds?.[url] ? { cloudinaryId: form.cloudinaryIds[url] } : {}),
     })),
     fragranceNotes: [
       ...parseNotes(form.noteTop, 'top'),
@@ -95,6 +96,7 @@ export function domainToFormData(product: DomainProduct, stock: number): Product
     }],
     image: product.images[0]?.url ?? '',
     gallery: product.images.map((img) => img.url),
+    cloudinaryIds: Object.fromEntries(product.images.flatMap((img) => img.cloudinaryId ? [[img.url, img.cloudinaryId]] : [])),
     noteTop: product.fragranceNotes.top.join(', '),
     noteHeart: product.fragranceNotes.heart.join(', '),
     noteBase: product.fragranceNotes.base.join(', '),

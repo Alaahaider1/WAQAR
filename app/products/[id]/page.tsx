@@ -1,17 +1,16 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { fetchProductBySlug, fetchPublishedSlugs } from "@/lib/catalog/server";
+import { fetchProductBySlug } from "@/lib/catalog/server";
 import ProductDetailClient from "./ProductDetailClient";
 
 type Props = { params: Promise<{ id: string }> };
 
+// Product details use request-time data in the root layout. Pre-rendering every
+// slug here fans out several Supabase relation queries per product during build.
+export const dynamicParams = true;
+
 export async function generateStaticParams() {
-  try {
-    const slugs = await fetchPublishedSlugs();
-    return slugs.map((id) => ({ id }));
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {

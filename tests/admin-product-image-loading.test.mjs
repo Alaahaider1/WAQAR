@@ -16,3 +16,11 @@ test('deferred product image route requires an admin before querying image bytes
   assert.ok(source.indexOf('await requireAdmin()') < source.indexOf('createServerClient()'));
   assert.match(source, /Cache-Control': 'private, no-store/);
 });
+
+test('repository admin product summaries select image metadata rather than inline URL payloads', async () => {
+  const source = await readFile(new URL('../src/repositories/product.repository.ts', import.meta.url), 'utf8');
+  const adminQuery = source.slice(source.indexOf('async findAllAdmin'), source.indexOf('async create(input'));
+  assert.match(adminQuery, /product_images\(id, alt_text, position\)/);
+  assert.doesNotMatch(adminQuery, /product_images\(url/);
+  assert.match(adminQuery, /\/api\/admin\/products\/\$\{encodeURIComponent\(String\(row\.id/);
+});

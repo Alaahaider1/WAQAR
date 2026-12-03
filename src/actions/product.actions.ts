@@ -13,6 +13,7 @@ import { actionSuccess, actionError, WaqarError } from '@/src/lib/errors';
 import type { ActionResult } from '@/src/lib/errors';
 import type { Product } from '@/src/types/domain';
 import type { ProductStatus } from '@/src/types/database';
+import { createHash } from 'node:crypto';
 
 type AdminProductPayload = {
   stock?: number;
@@ -31,6 +32,9 @@ export async function createProductAction(rawData: unknown): Promise<ActionResul
     await requireAdmin();
     const { stock, ...rest } = (rawData ?? {}) as Record<string, unknown> & AdminProductPayload;
     const input = validate(ProductSchema, rest);
+    if (input.images.some((image) => image.url.startsWith('data:image/'))) {
+      throw new WaqarError('Please upload product images before saving', 'INLINE_IMAGE_NOT_ALLOWED');
+    }
     const db = createAdminClient();
     const repo = new ProductRepository(db);
     const product = await repo.create(input);
@@ -55,7 +59,48 @@ export async function updateProductAction(id: string, rawData: unknown): Promise
     const input = validate(UpdateProductSchema, rest);
     const db = createAdminClient();
     const repo = new ProductRepository(db);
+    const { data: previousImages, error: previousError } = await db.from('product_images')
+      .select('id, url, cloudinary_id').eq('product_id', id);
+    if (previousError) throw new WaqarError('Unable to load existing product images', 'IMAGE_LOOKUP_FAILED');
+    const existingInline = new Set((previousImages ?? []).filter((image) => image.url.startsWith('data:image/')).map((image) => image.url));
+    if (input.images?.some((image) => image.url.startsWith('data:image/') && !existingInline.has(image.url))) {
+      throw new WaqarError('Please upload product images before saving', 'INLINE_IMAGE_NOT_ALLOWED');
+    }
     const product = await repo.update(id, input);
+    if (input.images !== undefined) {
+      const retained = new Set(input.images.map((image) => image.cloudinaryId).filter(Boolean));
+      const retainedUrls = new Set(input.images.map((image) => image.url));
+      const { data: productIdentity, error: productIdentityError } = await db.from('products').select('slug').eq('id', id).maybeSingle();
+      if (productIdentityError || !productIdentity) {
+        console.error('[products] unable to verify product identity before Cloudinary cleanup', productIdentityError);
+      }
+      for (const oldImage of previousImages ?? []) {
+        if (!oldImage.cloudinary_id || retained.has(oldImage.cloudinary_id) || retainedUrls.has(oldImage.url)) continue;
+        const { data: currentImage, error: currentImageError } = await db.from('product_images')
+          .select('id').eq('id', oldImage.id).eq('product_id', id).maybeSingle();
+        if (currentImageError || currentImage) continue;
+        if (productIdentityError || !productIdentity) continue;
+        const snapshotUrls = oldImage.url.startsWith('data:image/') ? [] : [oldImage.url];
+        if (productIdentity.slug) {
+          snapshotUrls.push(`/api/storefront/product-image/${productIdentity.slug}/${oldImage.id}/0`);
+          if (oldImage.url.startsWith('data:image/')) {
+            const legacyHash = createHash('sha256').update(oldImage.url).digest('hex').slice(0, 20);
+            snapshotUrls.push(`/api/storefront/product-image/${productIdentity.slug}/${legacyHash}/0`);
+          }
+        }
+        const { data: orderReferences, error: referenceError } = snapshotUrls.length
+          ? await db.from('order_items').select('id').eq('product_id', id).in('image_url', snapshotUrls).limit(1)
+          : { data: [], error: null };
+        if (referenceError) { console.error('[products] unable to check order image references', referenceError); continue; }
+        if (orderReferences?.length) continue;
+        try {
+          const { deleteImage } = await import('@/src/lib/cloudinary');
+          await deleteImage(oldImage.cloudinary_id);
+        } catch (error) {
+          console.error('[products] unable to remove replaced Cloudinary image', createHash('sha256').update(oldImage.cloudinary_id).digest('hex').slice(0, 12), error);
+        }
+      }
+    }
     if (typeof stock === 'number') {
       const defaultVariant = product.variants.find((v) => v.isDefault) ?? product.variants[0];
       if (defaultVariant) {

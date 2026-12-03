@@ -9,14 +9,14 @@ import { CustomerFeedbackRepository } from '@/src/repositories/customer-feedback
 import { UgcVideoRepository } from '@/src/repositories/ugc-video.repository';
 import type { Category, CustomerFeedbackImage, PublicUgcVideo } from '@/src/types/domain';
 import { NotFoundError } from '@/src/lib/errors';
-import { createHash } from 'node:crypto';
 import { fetchRemainingCatalogPages } from './pagination';
+import { productImageProxyUrl } from '@/src/lib/storefront/product-image-proxy';
+import { optimizeCloudinaryUrl } from '@/src/lib/cloudinary-urls';
 
 // Keep each persistent Data Cache value small. The shared layout still needs
 // the complete listing for storefront search/cart consumers, but caching the
 // entire result as one value can exceed Next.js's 2 MB per-entry limit.
 const CATALOG_PAGE_SIZE = 24;
-const CATALOG_CACHE_BATCH_SIZE = 4;
 
 export class StorefrontCatalogQueryError extends Error {
   readonly page: number;
@@ -36,10 +36,9 @@ export class StorefrontCatalogQueryError extends Error {
   }
 }
 
-function getCatalogImageUrl(slug: string, source: string | null, index = 0): string {
-  if (!source?.startsWith('data:image/')) return source ?? '';
-  const version = createHash('sha256').update(source).digest('hex').slice(0, 20);
-  return `/api/storefront/product-image/${encodeURIComponent(slug)}/${version}/${index}`;
+function getCatalogImageUrl(slug: string, source: string | null, imageId: string, index = 0, preset: 'card' | 'detail' = 'card'): string {
+  if (!source?.startsWith('data:image/')) return optimizeCloudinaryUrl(source, preset);
+  return productImageProxyUrl(slug, imageId, index);
 }
 
 function getCachedStorefrontCatalogPage(page: number) {
@@ -67,7 +66,7 @@ function getCachedStorefrontCatalogPage(page: number) {
       console.info('[storefront-catalog-timing]', JSON.stringify({ stage: 'supabase-view-query', page, queryMs, rowCount: data?.length ?? 0, proxiedImageCount }));
       return (data ?? []).map((row) => {
         const product = rowToStorefrontProduct(row);
-        const imageUrl = getCatalogImageUrl(row.slug, row.primary_image_url);
+        const imageUrl = getCatalogImageUrl(row.slug, row.primary_image_url, row.id);
         product.image = imageUrl;
         product.gallery = imageUrl ? [imageUrl] : [];
         return product;
@@ -85,7 +84,6 @@ export async function fetchStorefrontCatalog(): Promise<StorefrontProduct[]> {
     firstPage,
     (page) => getCachedStorefrontCatalogPage(page)(),
     CATALOG_PAGE_SIZE,
-    CATALOG_CACHE_BATCH_SIZE,
   );
 }
 
@@ -137,7 +135,7 @@ const getCachedProductBySlug = unstable_cache(
       const product = await new ProductRepository(supabase).findBySlug(slug);
       const storefrontProduct = domainToStorefrontProduct(product);
       storefrontProduct.gallery = product.images.map((image, index) =>
-        getCatalogImageUrl(slug, image.url, index),
+        getCatalogImageUrl(slug, image.url, image.id, index, 'detail'),
       );
       storefrontProduct.image = storefrontProduct.gallery[0] ?? '';
       return storefrontProduct;

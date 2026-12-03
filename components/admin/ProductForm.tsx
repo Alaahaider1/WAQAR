@@ -30,6 +30,7 @@ export type ProductFormData = {
   }>;
   image: string;
   gallery: string[];
+  cloudinaryIds?: Record<string, string>;
   noteTop: string;
   noteHeart: string;
   noteBase: string;
@@ -80,6 +81,9 @@ export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loa
   );
   const [urlInput, setUrlInput] = useState("");
   const [mainIdx, setMainIdx] = useState(0);
+  const [cloudinaryIds, setCloudinaryIds] = useState<Record<string, string>>(initial.cloudinaryIds ?? {});
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
   const set = <K extends keyof ProductFormData>(k:K, v:ProductFormData[K]) => {
@@ -168,24 +172,60 @@ export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loa
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    Array.from(e.target.files??[]).forEach(file => {
-      const reader = new FileReader();
-      reader.onload = ev => {
-        const url = ev.target?.result as string;
-        setImages(p => {
-          if (p.length === 0) set("image", url);
-          return [...p, url];
-        });
-      };
-      reader.readAsDataURL(file);
-    });
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    void (async () => {
+      setUploading(true);
+      setUploadError('');
+      try {
+        for (const file of files) {
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+            throw new Error('Choose a JPEG, PNG, or WebP image up to 10 MB.');
+          }
+          const signatureResponse = await fetch('/api/cloudinary/sign', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ assetType: 'product' }),
+          });
+          const signed = await signatureResponse.json();
+          if (!signatureResponse.ok) throw new Error('Image upload failed. Please try again.');
+          const upload = new FormData();
+          upload.set('file', file);
+          upload.set('api_key', signed.apiKey);
+          upload.set('timestamp', String(signed.timestamp));
+          upload.set('signature', signed.signature);
+          upload.set('folder', signed.folder);
+          upload.set('asset_folder', signed.assetFolder);
+          upload.set('public_id_prefix', signed.publicIdPrefix);
+          upload.set('allowed_formats', signed.allowedFormats);
+          const response = await fetch(`https://api.cloudinary.com/v1_1/${signed.cloudName}/image/upload`, { method: 'POST', body: upload });
+          const result = await response.json();
+          if (!response.ok || !result.secure_url || !result.public_id) throw new Error('Image upload failed. Please try again.');
+          const verification = await fetch('/api/cloudinary/verify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ assetType: 'product', publicId: result.public_id }),
+          });
+          const verified = await verification.json();
+          if (!verification.ok) throw new Error('Image upload failed. Please try again.');
+          const imageUrl = verified.secureUrl as string;
+          const publicId = verified.publicId as string;
+          setImages(current => {
+            if (current.length === 0) set('image', imageUrl);
+            return [...current, imageUrl];
+          });
+          setCloudinaryIds(current => ({ ...current, [imageUrl]: publicId }));
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Image upload failed.';
+        setUploadError(message);
+      } finally { setUploading(false); }
+    })();
   };
 
   const handleSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!validate()) return;
     const mainImage = images[mainIdx] ?? images[0] ?? form.image;
-    onSubmit({ ...form, image: mainImage, gallery: images.length ? images : [mainImage] });
+    onSubmit({ ...form, image: mainImage, gallery: images.length ? images : [mainImage], cloudinaryIds });
   };
 
   const card = { backgroundColor:"#FAFAF7", border:"1px solid #EDE8DC", padding:"clamp(14px,2vw,24px)" };
@@ -335,13 +375,15 @@ export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loa
         {/* File upload */}
         <input ref={fileRef} type="file" accept="image/*" multiple onChange={handleFile} style={{ display:"none" }}/>
         <button type="button" onClick={()=>fileRef.current?.click()}
+          disabled={uploading}
           style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:8, padding:"10px 16px", border:"1px dashed #EDE8DC", backgroundColor:"#F5F0E8", cursor:"pointer", width:"100%", transition:"border-color 0.2s" }}
           onMouseEnter={e=>(e.currentTarget.style.borderColor="#B8965A")}
           onMouseLeave={e=>(e.currentTarget.style.borderColor="#EDE8DC")}>
           <Upload size={13} strokeWidth={1.5} style={{ color:"#B8965A" }}/>
-          <span style={{ ...S.m, fontSize:9, letterSpacing:"0.15em", textTransform:"uppercase" as const, color:"#6B6B63" }}>Upload from Device</span>
+          <span style={{ ...S.m, fontSize:9, letterSpacing:"0.15em", textTransform:"uppercase" as const, color:"#6B6B63" }}>{uploading ? 'Uploading…' : 'Upload from Device'}</span>
           <ImageIcon size={12} strokeWidth={1.5} style={{ color:"#EDE8DC" }}/>
         </button>
+        {uploadError && <p role="alert" style={{ ...S.b, color:'#b33', fontSize:12 }}>{uploadError}</p>}
       </div>
 
       {/* Fragrance Notes */}
