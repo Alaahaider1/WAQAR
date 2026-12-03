@@ -20,28 +20,31 @@ test('Cloudinary delivery URLs use automatic format and ratio-preserving size li
   assert.equal(optimizeCloudinaryUrl('https://legacy.example/a.jpg', 'card'), 'https://legacy.example/a.jpg');
 });
 
-test('product form sends files to signed Cloudinary upload and persists public IDs', async () => {
+test('product form uploads files through the server and persists Cloudinary public IDs', async () => {
   const form = await readFile(new URL('../components/admin/ProductForm.tsx', import.meta.url), 'utf8');
   const mapper = await readFile(new URL('../lib/catalog/adminForm.ts', import.meta.url), 'utf8');
-  const signRoute = await readFile(new URL('../app/api/cloudinary/sign/route.ts', import.meta.url), 'utf8');
-  const verifyRoute = await readFile(new URL('../app/api/cloudinary/verify/route.ts', import.meta.url), 'utf8');
+  const uploadRoute = await readFile(new URL('../app/api/admin/products/upload/route.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(form, /readAsDataURL/);
   assert.match(form, /Upload from Device/);
   assert.doesNotMatch(form, /Upload to Cloudinary|Cloudinary upload failed/i);
-  assert.match(form, /api\.cloudinary\.com\/v1_1/);
-  assert.match(form, /api\/cloudinary\/verify/);
+  assert.match(form, /api\/admin\/products\/upload/);
+  assert.doesNotMatch(form, /api_key|api_secret|api\.cloudinary\.com/);
+  assert.match(uploadRoute, /await requireAdmin\(\)/);
+  assert.match(uploadRoute, /detectSupportedImageMime\(bytes\)/);
+  assert.match(uploadRoute, /image\.size > MAX_IMAGE_BYTES/);
+  assert.match(uploadRoute, /uploadBuffer/);
+  assert.doesNotMatch(uploadRoute, /storage\.from\(|toString\(['"]base64/);
   assert.match(mapper, /cloudinaryIds\?\.\[url\]/);
-  assert.match(signRoute, /await requireAdmin\(\)/);
-  assert.match(verifyRoute, /await requireAdmin\(\)/);
 });
-
 test('new category uploads use Cloudinary while old Supabase category URLs remain untouched', async () => {
   const route = await readFile(new URL('../app/api/admin/categories/upload/route.ts', import.meta.url), 'utf8');
   const actions = await readFile(new URL('../src/actions/category.actions.ts', import.meta.url), 'utf8');
   assert.match(route, /uploadBuffer/);
   assert.doesNotMatch(route, /storage\.from\(/);
   assert.match(route, /StorageError[\s\S]*?image upload failed\. Please try again/i);
-  assert.doesNotMatch(actions, /storage\.from\(|deleteImage\(/);
+  assert.doesNotMatch(actions, /storage\.from\(/);
+  assert.match(actions, /verifyUploadedImage\('category', publicId\)/);
+  assert.match(actions, /input\.imageUrl !== existing\.image_url/);
 });
 
 test('product cleanup waits for a successful update, confirms row removal, and protects order snapshots', async () => {

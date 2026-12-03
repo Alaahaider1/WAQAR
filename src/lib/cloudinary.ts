@@ -55,18 +55,8 @@ export interface UploadOptions {
   allowedFormats?: string[];
   /** Max file size in bytes — defaults to 10 MB */
   maxBytes?: number;
-}
-
-export interface SignedUploadParams {
-  signature: string;
-  timestamp: number;
-  cloudName: string;
-  apiKey: string;
-  folder: string;
-  allowedFormats: string;
-  maxFileSize: number;
-  assetFolder: string;
-  publicIdPrefix: string;
+  /** Use authenticated delivery for sensitive images such as payment proofs. */
+  deliveryType?: 'upload' | 'private' | 'authenticated';
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +77,7 @@ export async function uploadFromUrl(
       public_id: options.publicId,
       allowed_formats: options.allowedFormats ?? ['jpg', 'jpeg', 'png', 'webp'],
       resource_type: 'image',
+      ...(options.deliveryType && { type: options.deliveryType }),
       overwrite: false,
       unique_filename: !options.publicId,
       use_filename: !!options.publicId,
@@ -94,10 +85,29 @@ export async function uploadFromUrl(
       fetch_format: 'auto',
     });
 
+    const allowedFormats = options.allowedFormats ?? ['jpg', 'jpeg', 'png', 'webp'];
+    const verified = validatedCloudinaryImage(
+      result,
+      result.public_id,
+      allowedFormats,
+      options.maxBytes ?? 10 * 1024 * 1024,
+    );
+    if (!verified || !verified.secureUrl.startsWith(`https://res.cloudinary.com/${env.CLOUDINARY_CLOUD_NAME}/image/`)) {
+      throw new StorageError('Cloudinary returned an invalid image asset.');
+    }
+
+    const secureUrl = options.deliveryType === 'authenticated'
+      ? cloudinary.utils.private_download_url(result.public_id, result.format, {
+          resource_type: 'image',
+          type: 'authenticated',
+          expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+        })
+      : verified.secureUrl;
+
     return {
       url: result.url,
-      secureUrl: result.secure_url,
-      publicId: result.public_id,
+      secureUrl,
+      publicId: verified.publicId,
       width: result.width,
       height: result.height,
       format: result.format,
@@ -153,48 +163,9 @@ export async function deleteImage(publicId: string): Promise<void> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Generate a signed upload signature for client-side direct uploads.
-// The browser sends the file directly to Cloudinary — our server never
-// receives the binary. Used by the admin image upload widget.
-// ---------------------------------------------------------------------------
-
-export function generateSignedUploadParams(assetType: 'product' | 'category'): SignedUploadParams {
+export async function verifyUploadedImage(assetType: 'product' | 'category' | 'customer-feedback', publicId: string) {
   assertCloudinaryConfigured();
-  const folder = assetType === 'product' ? 'waqar/products' : 'waqar/categories';
-  const allowedFormats = 'jpg,jpeg,png,webp';
-  const maxFileSize = 10 * 1024 * 1024;
-  const timestamp = Math.floor(Date.now() / 1000);
-
-  const paramsToSign = {
-    folder,
-    asset_folder: folder,
-    public_id_prefix: folder,
-    timestamp,
-    allowed_formats: allowedFormats,
-  };
-
-  const signature = cloudinary.utils.api_sign_request(
-    paramsToSign,
-    env.CLOUDINARY_API_SECRET
-  );
-
-  return {
-    signature,
-    timestamp,
-    cloudName: env.CLOUDINARY_CLOUD_NAME,
-    apiKey: env.CLOUDINARY_API_KEY,
-    folder,
-    allowedFormats,
-    maxFileSize,
-    assetFolder: folder,
-    publicIdPrefix: folder,
-  };
-}
-
-export async function verifyUploadedImage(assetType: 'product' | 'category', publicId: string) {
-  assertCloudinaryConfigured();
-  const prefix = assetType === 'product' ? 'waqar/products/' : 'waqar/categories/';
+  const prefix = assetType === 'product' ? 'waqar/products/' : assetType === 'category' ? 'waqar/categories/' : 'waqar/customer-feedback/';
   if (!publicId.startsWith(prefix) || publicId.length > 255) throw new StorageError('Uploaded image is outside the approved folder.');
   const resource = await cloudinary.api.resource(publicId, { resource_type: 'image', type: 'upload' });
   const allowed = ['jpg', 'jpeg', 'png', 'webp'];
@@ -203,6 +174,19 @@ export async function verifyUploadedImage(assetType: 'product' | 'category', pub
     throw new StorageError('Uploaded image must be JPEG, PNG, or WebP and no larger than 10 MB.');
   }
   return { secureUrl: verified.secureUrl, publicId: verified.publicId };
+}
+
+/** Generate a short-lived delivery URL for a payment proof stored as authenticated media. */
+export function paymentProofDownloadUrl(publicId: string, format: string): string | null {
+  assertCloudinaryConfigured();
+  if (!publicId.startsWith('waqar/payment-proofs/') || !['jpg', 'jpeg', 'png', 'webp'].includes(format.toLowerCase())) {
+    return null;
+  }
+  return cloudinary.utils.private_download_url(publicId, format.toLowerCase(), {
+    resource_type: 'image',
+    type: 'authenticated',
+    expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+  });
 }
 
 // ---------------------------------------------------------------------------

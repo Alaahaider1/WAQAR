@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createServerClient } from "@/src/lib/supabase/server";
+import { paymentProofDownloadUrl } from "@/src/lib/cloudinary";
 import { OrderRepository } from "@/src/repositories/order.repository";
 import { formatPrice } from "@/lib/utils/formatPrice";
 import { ShipmentControls } from "../ShipmentControls";
@@ -38,7 +39,9 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
     ? paymentData.provider_response as Record<string, unknown>
     : {};
 
-  const proofUrl = typeof providerResponse.proofUrl === "string" ? providerResponse.proofUrl : null;
+  const proofUrl = typeof providerResponse.proofPublicId === "string" && typeof providerResponse.proofFormat === "string"
+    ? paymentProofDownloadUrl(providerResponse.proofPublicId, providerResponse.proofFormat)
+    : typeof providerResponse.proofUrl === "string" ? providerResponse.proofUrl : null;
   const proofStatus = typeof providerResponse.proofStatus === "string" ? providerResponse.proofStatus : null;
   const reviewNotes = typeof providerResponse.reviewNotes === "string" ? providerResponse.reviewNotes : null;
 

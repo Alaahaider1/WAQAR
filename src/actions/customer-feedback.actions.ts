@@ -4,11 +4,11 @@ import { revalidatePath, updateTag } from 'next/cache';
 import { requireAdmin } from '@/src/lib/auth/guards';
 import { createAdminClient } from '@/src/lib/supabase/admin';
 import { CustomerFeedbackRepository } from '@/src/repositories/customer-feedback.repository';
-import { actionError, actionSuccess, StorageError, WaqarError } from '@/src/lib/errors';
+import { actionError, actionSuccess, WaqarError } from '@/src/lib/errors';
 import type { ActionResult } from '@/src/lib/errors';
 import type { CustomerFeedbackImage } from '@/src/types/domain';
 
-const BUCKET = 'customer-feedback';
+const CLOUDINARY_PREFIX = 'waqar/customer-feedback/';
 
 function revalidate() { updateTag('storefront-customer-feedback'); revalidatePath('/admin/settings', 'page'); revalidatePath('/', 'page'); }
 
@@ -24,6 +24,15 @@ export async function getAdminCustomerFeedbackAction(): Promise<ActionResult<Cus
 export async function createCustomerFeedbackAction(input: { imageUrl: string; storagePath: string }): Promise<ActionResult<CustomerFeedbackImage>> {
   try {
     await requireAdmin();
+    if (!input.storagePath.startsWith(CLOUDINARY_PREFIX) ||
+        !input.imageUrl.startsWith('https://res.cloudinary.com/')) {
+      throw new WaqarError('Upload the image before saving it', 'CLOUDINARY_IMAGE_REQUIRED', 422);
+    }
+    const { verifyUploadedImage } = await import('@/src/lib/cloudinary');
+    const verified = await verifyUploadedImage('customer-feedback', input.storagePath);
+    if (verified.secureUrl !== input.imageUrl) {
+      throw new WaqarError('The uploaded image could not be verified', 'CLOUDINARY_IMAGE_INVALID', 422);
+    }
     const image = await new CustomerFeedbackRepository(createAdminClient()).create(input);
     revalidate(); return actionSuccess(image);
   } catch (error) {
@@ -61,8 +70,18 @@ export async function deleteCustomerFeedbackAction(id: string): Promise<ActionRe
   try {
     await requireAdmin();
     const image = await new CustomerFeedbackRepository(createAdminClient()).delete(id);
-    const { error } = await createAdminClient().storage.from(BUCKET).remove([image.storagePath]);
-    if (error) throw new StorageError(`Failed to remove customer feedback image: ${error.message}`);
+    // Keep legacy Supabase Storage objects intact. Only remove a Cloudinary
+    // asset when its managed public ID is explicitly recorded on this row.
+    if (image.storagePath.startsWith(CLOUDINARY_PREFIX)) {
+      try {
+        const { deleteImage } = await import('@/src/lib/cloudinary');
+        await deleteImage(image.storagePath);
+      } catch (error) {
+        console.error('[customer-feedback] Cloudinary cleanup failed after row deletion', {
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        });
+      }
+    }
     revalidate(); return actionSuccess(undefined);
   } catch (error) {
     return actionError(error instanceof WaqarError ? error : new WaqarError('Failed to delete customer feedback image', 'UNKNOWN_ERROR'));

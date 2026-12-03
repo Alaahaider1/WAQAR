@@ -18,6 +18,7 @@ import type { Order } from '@/src/types/domain';
 import { isCheckoutPaymentMethodAvailable, PlaceOrderSchema } from '@/src/lib/security/checkout';
 import { CHECKOUT_ATTEMPT_REUSED_MESSAGE } from '@/src/lib/security/checkout-attempt';
 import { createCheckoutPayloadFingerprint } from '@/src/lib/security/checkout-fingerprint';
+import { detectSupportedImageMime } from '@/src/lib/image-upload-validation';
 
 interface PlaceOrderResult {
   orderId: string;
@@ -169,12 +170,30 @@ export async function uploadPaymentProofAction(
       throw new WaqarError('This payment proof is already under review or has been approved', 'PROOF_UPLOAD_LOCKED');
     }
 
-    const proofUrl = `data:${file.type};base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`;
+    const proofBytes = Buffer.from(await file.arrayBuffer());
+    const detectedProofType = detectSupportedImageMime(proofBytes);
+    if (!detectedProofType || detectedProofType !== file.type.toLowerCase()) {
+      throw new WaqarError('File contents do not match a supported image type', 'INVALID_PROOF_FILE');
+    }
+
+    // Payment proofs contain sensitive payment details, so store them as
+    // authenticated Cloudinary assets and only persist their public ID.
+    const { uploadBuffer } = await import('@/src/lib/cloudinary');
+    const uploadedProof = await uploadBuffer(proofBytes, {
+      folder: 'waqar/payment-proofs',
+      publicId: `${orderData.id}/${crypto.randomUUID()}`,
+      allowedFormats: ['jpg', 'jpeg', 'png', 'webp'],
+      maxBytes: 5 * 1024 * 1024,
+      contentType: detectedProofType,
+      deliveryType: 'authenticated',
+    });
+    const proofUrl = uploadedProof.secureUrl;
 
     const proofPayload = {
       ...existingResponse,
       proofStatus: 'pending',
-      proofUrl,
+      proofPublicId: uploadedProof.publicId,
+      proofFormat: uploadedProof.format,
       proofFileName: file.name,
       proofUploadedAt: new Date().toISOString(),
       reviewedAt: null,

@@ -4,6 +4,7 @@ import { useState, useRef } from "react";
 import { motion } from "framer-motion";
 import { Upload, X, Plus, ImageIcon, ChevronLeft, ChevronRight, Star } from "lucide-react";
 import { normalizeSizeLabel, parseSizeMilliliters } from "@/lib/catalog/sizeLabels";
+import { cloudinaryPublicId } from "@/src/lib/cloudinary-urls";
 import type { Category } from "@/src/types/domain";
 
 const S = { d:{fontFamily:"'Cormorant Garamond',Georgia,serif"}, b:{fontFamily:"'DM Sans',system-ui,sans-serif"}, m:{fontFamily:"'DM Mono',monospace"} } as const;
@@ -139,7 +140,13 @@ export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loa
   const addUrl = () => {
     const url = urlInput.trim();
     if (!url || images.includes(url)) return;
+    const publicId = cloudinaryPublicId(url);
+    if (!publicId) {
+      setUploadError('Use an image uploaded to Cloudinary or choose a file from your device.');
+      return;
+    }
     setImages(p => [...p, url]);
+    setCloudinaryIds(current => ({ ...current, [url]: publicId }));
     if (images.length === 0) set("image", url);
     setUrlInput("");
   };
@@ -182,32 +189,15 @@ export function ProductForm({ initial={}, categories, onSubmit, submitLabel, loa
           if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
             throw new Error('Choose a JPEG, PNG, or WebP image up to 10 MB.');
           }
-          const signatureResponse = await fetch('/api/cloudinary/sign', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ assetType: 'product' }),
-          });
-          const signed = await signatureResponse.json();
-          if (!signatureResponse.ok) throw new Error('Image upload failed. Please try again.');
           const upload = new FormData();
-          upload.set('file', file);
-          upload.set('api_key', signed.apiKey);
-          upload.set('timestamp', String(signed.timestamp));
-          upload.set('signature', signed.signature);
-          upload.set('folder', signed.folder);
-          upload.set('asset_folder', signed.assetFolder);
-          upload.set('public_id_prefix', signed.publicIdPrefix);
-          upload.set('allowed_formats', signed.allowedFormats);
-          const response = await fetch(`https://api.cloudinary.com/v1_1/${signed.cloudName}/image/upload`, { method: 'POST', body: upload });
+          upload.set('image', file);
+          const response = await fetch('/api/admin/products/upload', { method: 'POST', body: upload });
           const result = await response.json();
-          if (!response.ok || !result.secure_url || !result.public_id) throw new Error('Image upload failed. Please try again.');
-          const verification = await fetch('/api/cloudinary/verify', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ assetType: 'product', publicId: result.public_id }),
-          });
-          const verified = await verification.json();
-          if (!verification.ok) throw new Error('Image upload failed. Please try again.');
-          const imageUrl = verified.secureUrl as string;
-          const publicId = verified.publicId as string;
+          if (!response.ok || !result.success || !result.data?.imageUrl || !result.data?.cloudinaryId) {
+            throw new Error(result.error || 'Image upload failed. Please try again.');
+          }
+          const imageUrl = result.data.imageUrl as string;
+          const publicId = result.data.cloudinaryId as string;
           setImages(current => {
             if (current.length === 0) set('image', imageUrl);
             return [...current, imageUrl];

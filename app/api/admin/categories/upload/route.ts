@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/src/lib/auth/guards';
 import { StorageError, WaqarError } from '@/src/lib/errors';
+import { detectSupportedImageMime } from '@/src/lib/image-upload-validation';
 
 export const runtime = 'nodejs';
 
@@ -14,13 +15,6 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
 
 function failure(message: string, code: string, status = 400) {
   return NextResponse.json({ success: false, error: `Category image upload failed: ${message}`, code }, { status });
-}
-
-function detectImageType(bytes: Buffer): string | null {
-  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
-  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  return null;
 }
 
 export async function POST(request: Request) {
@@ -74,7 +68,7 @@ export async function POST(request: Request) {
 
   try {
     const bytes = Buffer.from(await image.arrayBuffer());
-    const detectedType = detectImageType(bytes);
+    const detectedType = detectSupportedImageMime(bytes);
     if (!detectedType || detectedType !== declaredType) {
       return failure('file contents do not match the declared image type', 'INVALID_IMAGE_CONTENT');
     }

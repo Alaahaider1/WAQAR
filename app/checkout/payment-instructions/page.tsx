@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getPaymentMethodLabel } from "@/src/lib/payment/methods";
+import { paymentProofDownloadUrl } from "@/src/lib/cloudinary";
 import { createAdminClient } from "@/src/lib/supabase/admin";
 import { SiteSettingsRepository } from "@/src/repositories/site-settings.repository";
 import { formatPrice } from "@/lib/utils/formatPrice";
@@ -70,7 +71,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ o
       : {};
 
     proofStatus = typeof response.proofStatus === "string" ? response.proofStatus : null;
-    proofUrl = typeof response.proofUrl === "string" ? response.proofUrl : null;
+    proofUrl = typeof response.proofPublicId === "string" && typeof response.proofFormat === "string"
+      ? paymentProofDownloadUrl(response.proofPublicId, response.proofFormat)
+      : typeof response.proofUrl === "string" ? response.proofUrl : null;
     proofNotes = typeof response.reviewNotes === "string" ? response.reviewNotes : null;
   }
 

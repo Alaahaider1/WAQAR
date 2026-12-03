@@ -14,6 +14,8 @@ import type { ActionResult } from '@/src/lib/errors';
 import type { Product } from '@/src/types/domain';
 import type { ProductStatus } from '@/src/types/database';
 import { createHash } from 'node:crypto';
+import { env } from '@/src/lib/env';
+import { isCloudinaryImageReference } from '@/src/lib/cloudinary-urls';
 
 type AdminProductPayload = {
   stock?: number;
@@ -27,6 +29,19 @@ function revalidateProducts(slug?: string) {
   if (slug) revalidatePath(`/products/${slug}`, 'page');
 }
 
+async function verifyNewProductImages(images: Array<{ url: string; cloudinaryId?: string | null }>): Promise<void> {
+  const { verifyUploadedImage } = await import('@/src/lib/cloudinary');
+  for (const image of images) {
+    if (!isCloudinaryImageReference(image.url, image.cloudinaryId, env.CLOUDINARY_CLOUD_NAME)) {
+      throw new WaqarError('New product images must be uploaded to Cloudinary first', 'CLOUDINARY_IMAGE_REQUIRED', 422);
+    }
+    const verified = await verifyUploadedImage('product', image.cloudinaryId!);
+    if (verified.secureUrl !== image.url) {
+      throw new WaqarError('The uploaded product image could not be verified', 'CLOUDINARY_IMAGE_INVALID', 422);
+    }
+  }
+}
+
 export async function createProductAction(rawData: unknown): Promise<ActionResult<Product>> {
   try {
     await requireAdmin();
@@ -35,6 +50,7 @@ export async function createProductAction(rawData: unknown): Promise<ActionResul
     if (input.images.some((image) => image.url.startsWith('data:image/'))) {
       throw new WaqarError('Please upload product images before saving', 'INLINE_IMAGE_NOT_ALLOWED');
     }
+    await verifyNewProductImages(input.images);
     const db = createAdminClient();
     const repo = new ProductRepository(db);
     const product = await repo.create(input);
@@ -66,6 +82,8 @@ export async function updateProductAction(id: string, rawData: unknown): Promise
     if (input.images?.some((image) => image.url.startsWith('data:image/') && !existingInline.has(image.url))) {
       throw new WaqarError('Please upload product images before saving', 'INLINE_IMAGE_NOT_ALLOWED');
     }
+    const existingUrls = new Set((previousImages ?? []).map((image) => image.url));
+    await verifyNewProductImages((input.images ?? []).filter((image) => !existingUrls.has(image.url)));
     const product = await repo.update(id, input);
     if (input.images !== undefined) {
       const retained = new Set(input.images.map((image) => image.cloudinaryId).filter(Boolean));

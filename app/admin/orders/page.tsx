@@ -3,6 +3,7 @@
  */
 
 import { createServerClient } from "@/src/lib/supabase/server";
+import { paymentProofDownloadUrl } from "@/src/lib/cloudinary";
 import { formatPrice } from "@/lib/utils/formatPrice";
 import { OrderDetailDrawerButton } from "./OrderDetailDrawerButton";
 import { PaymentProofReview } from "./PaymentProofReview";
@@ -92,8 +93,11 @@ export default async function AdminOrdersPage({
         ? paymentRow.provider_response as Record<string, unknown>
         : {};
 
+      const proofUrl = typeof response.proofPublicId === "string" && typeof response.proofFormat === "string"
+        ? paymentProofDownloadUrl(response.proofPublicId, response.proofFormat)
+        : typeof response.proofUrl === "string" ? response.proofUrl : null;
       proofByOrderId.set(paymentRow.order_id, {
-        proofUrl: typeof response.proofUrl === "string" ? response.proofUrl : null,
+        proofUrl,
         proofStatus: typeof response.proofStatus === "string" ? response.proofStatus : null,
         reviewNotes: typeof response.reviewNotes === "string" ? response.reviewNotes : null,
       });
