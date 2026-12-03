@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createPublicClient } from '@/src/lib/supabase/public';
-import { resolvePublishedProductImage } from '@/src/lib/storefront/product-image-proxy';
+import { legacyHashMatchesCloudinaryPublicId, resolvePublishedProductImage } from '@/src/lib/storefront/product-image-proxy';
+import { optimizeCloudinaryUrl } from '@/src/lib/cloudinary-urls';
+import { env } from '@/src/lib/env';
 
 export async function GET(
   _request: Request,
@@ -43,10 +45,23 @@ export async function GET(
           .maybeSingle();
         return error ? null : data?.url ?? null;
       },
+      new URL(env.NEXT_PUBLIC_SUPABASE_URL).origin,
     );
 
     if (!image) return new Response('Not found', { status: 404 });
 
+    if (image.kind === 'cloudinary') {
+      return new Response(null, { status: 302, headers: {
+        Location: optimizeCloudinaryUrl(image.url, indexParam === '0' ? 'card' : 'detail'),
+        'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400',
+      } });
+    }
+    if (image.kind === 'supabase-storage') {
+      return new Response(null, { status: 302, headers: {
+        Location: image.url,
+        'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400',
+      } });
+    }
     return new Response(Buffer.from(image.base64.replace(/\s/g, ''), 'base64'), {
       headers: {
         'Content-Type': image.contentType,
@@ -68,7 +83,7 @@ export async function GET(
 
   const { data: image, error: imageError } = await supabase
     .from('product_images')
-    .select('url')
+    .select('url, cloudinary_id')
     .eq('product_id', product.id)
     .order('position')
     .range(index, index)
@@ -77,6 +92,16 @@ export async function GET(
   const imageUrl = image?.url ?? null;
 
   if (!imageUrl) return new Response('Not found', { status: 404 });
+
+  if (
+    /^https:\/\/res\.cloudinary\.com\//i.test(imageUrl) &&
+    legacyHashMatchesCloudinaryPublicId(image?.cloudinary_id, version)
+  ) {
+    return new Response(null, { status: 302, headers: {
+      Location: optimizeCloudinaryUrl(imageUrl, indexParam === '0' ? 'card' : 'detail'),
+      'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400',
+    } });
+  }
 
   const match = /^data:(image\/(?:avif|gif|jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(imageUrl);
   if (!match) return new Response('Not found', { status: 404 });
@@ -96,4 +121,3 @@ export async function GET(
     },
   });
 }
-

@@ -11,12 +11,12 @@ import type { Category, CustomerFeedbackImage, PublicUgcVideo } from '@/src/type
 import { NotFoundError } from '@/src/lib/errors';
 import { fetchRemainingCatalogPages } from './pagination';
 import { productImageProxyUrl } from '@/src/lib/storefront/product-image-proxy';
+import { optimizeCloudinaryUrl } from '@/src/lib/cloudinary-urls';
 
 // Keep each persistent Data Cache value small. The shared layout still needs
 // the complete listing for storefront search/cart consumers, but caching the
 // entire result as one value can exceed Next.js's 2 MB per-entry limit.
 const CATALOG_PAGE_SIZE = 24;
-const CATALOG_CACHE_BATCH_SIZE = 4;
 
 export class StorefrontCatalogQueryError extends Error {
   readonly page: number;
@@ -36,8 +36,8 @@ export class StorefrontCatalogQueryError extends Error {
   }
 }
 
-function getCatalogImageUrl(slug: string, source: string | null, imageId: string, index = 0): string {
-  if (!source?.startsWith('data:image/')) return source ?? '';
+function getCatalogImageUrl(slug: string, source: string | null, imageId: string, index = 0, preset: 'card' | 'detail' = 'card'): string {
+  if (!source?.startsWith('data:image/')) return optimizeCloudinaryUrl(source, preset);
   return productImageProxyUrl(slug, imageId, index);
 }
 
@@ -84,7 +84,6 @@ export async function fetchStorefrontCatalog(): Promise<StorefrontProduct[]> {
     firstPage,
     (page) => getCachedStorefrontCatalogPage(page)(),
     CATALOG_PAGE_SIZE,
-    CATALOG_CACHE_BATCH_SIZE,
   );
 }
 
@@ -136,7 +135,7 @@ const getCachedProductBySlug = unstable_cache(
       const product = await new ProductRepository(supabase).findBySlug(slug);
       const storefrontProduct = domainToStorefrontProduct(product);
       storefrontProduct.gallery = product.images.map((image, index) =>
-        getCatalogImageUrl(slug, image.url, image.id, index),
+        getCatalogImageUrl(slug, image.url, image.id, index, 'detail'),
       );
       storefrontProduct.image = storefrontProduct.gallery[0] ?? '';
       return storefrontProduct;
@@ -158,4 +157,3 @@ export async function fetchPublishedSlugs(): Promise<string[]> {
   const supabase = createPublicClient();
   return new ProductRepository(supabase).findAllSlugs();
 }
-

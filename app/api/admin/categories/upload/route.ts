@@ -1,11 +1,9 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/src/lib/auth/guards';
-import { createAdminClient } from '@/src/lib/supabase/admin';
 import { StorageError, WaqarError } from '@/src/lib/errors';
 
 export const runtime = 'nodejs';
 
-const BUCKET = 'category-images';
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_IMAGE_BYTES + 1024 * 1024;
 const EXTENSION_BY_TYPE: Record<string, string> = {
@@ -81,20 +79,16 @@ export async function POST(request: Request) {
       return failure('file contents do not match the declared image type', 'INVALID_IMAGE_CONTENT');
     }
 
-    const extension = EXTENSION_BY_TYPE[detectedType];
-    const storagePath = `categories/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.${extension}`;
-    const storage = createAdminClient().storage.from(BUCKET);
-    const { error } = await storage.upload(storagePath, bytes, {
-      contentType: detectedType,
-      cacheControl: '31536000',
-      upsert: false,
+    const { uploadBuffer } = await import('@/src/lib/cloudinary');
+    const uploaded = await uploadBuffer(bytes, {
+      folder: 'waqar/categories', contentType: detectedType,
+      allowedFormats: ['jpg', 'jpeg', 'png', 'webp'], maxBytes: MAX_IMAGE_BYTES,
     });
-    if (error) throw new StorageError(error.message);
-
-    const { data } = storage.getPublicUrl(storagePath);
-    if (!data.publicUrl) throw new StorageError('public URL could not be created');
-    return NextResponse.json({ success: true, data: { imageUrl: data.publicUrl } });
+    return NextResponse.json({ success: true, data: { imageUrl: uploaded.secureUrl } });
   } catch (error) {
+    if (error instanceof StorageError) {
+      return failure('image upload failed. Please try again.', 'IMAGE_UPLOAD_FAILED', 500);
+    }
     const known = error instanceof WaqarError ? error : new WaqarError('failed to store image', 'IMAGE_UPLOAD_FAILED');
     return failure(known.message, known.code, known.statusCode);
   }

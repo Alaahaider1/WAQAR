@@ -9,7 +9,7 @@
  */
 
 import { BaseRepository } from './base';
-import { NotFoundError, toWaqarError } from '@/src/lib/errors';
+import { NotFoundError, toWaqarError, ValidationError } from '@/src/lib/errors';
 import type {
   Product,
   ProductSummary,
@@ -32,6 +32,8 @@ import type {
   ProductStatus,
 } from '@/src/types/database';
 import type { ProductInput, UpdateProductInput } from '@/src/validations';
+import { createHash } from 'node:crypto';
+import { productImageProxyUrl } from '@/src/lib/storefront/product-image-proxy';
 
 // ---------------------------------------------------------------------------
 // Mapping helpers
@@ -235,7 +237,10 @@ export class ProductRepository extends BaseRepository {
       throw new NotFoundError('Product', slug);
     }
 
-    return this.assembleProduct(productData);
+    // Product detail is public and only needs stable image references. Keep the
+    // large legacy Base64 payloads out of this query; the image route loads one
+    // image row only when the browser requests that image.
+    return this.assembleProduct(productData, true);
   }
 
   async findById(id: string): Promise<Product> {
@@ -279,7 +284,7 @@ export class ProductRepository extends BaseRepository {
         id, slug, name, subtitle, base_price, compare_at_price,
         status, is_best_seller, is_new, is_featured, rating, review_count,
         created_at, categories!inner(id, slug, name),
-        product_images(url, alt_text, position),
+        product_images(id, alt_text, position),
         product_variants(id, sku, size, price, is_default, is_active)
       `, { count: 'exact' })
       .is('deleted_at', null);
@@ -313,7 +318,7 @@ export class ProductRepository extends BaseRepository {
         categoryName: cat?.name != null ? String(cat.name) : '',
         basePrice: Number(row.base_price ?? 0),
         compareAtPrice: row.compare_at_price != null ? Number(row.compare_at_price) : null,
-        primaryImageUrl: primaryImage?.url != null ? String(primaryImage.url) : null,
+        primaryImageUrl: primaryImage?.id != null ? `/api/admin/products/${encodeURIComponent(String(row.id ?? ''))}/image` : null,
         primaryImageAlt: primaryImage?.alt_text != null ? String(primaryImage.alt_text) : null,
         defaultVariantId: defaultVariant?.id != null ? String(defaultVariant.id) : null,
         defaultVariantSize: defaultVariant?.size != null ? String(defaultVariant.size) : null,
@@ -429,6 +434,16 @@ export class ProductRepository extends BaseRepository {
 
   async update(id: string, input: UpdateProductInput): Promise<Product> {
     const { variants, images, fragranceNotes, tagIds, ...productFields } = input;
+    if (images !== undefined && images.length === 0) {
+      throw new ValidationError('Products require at least one image', {
+        images: ['At least one product image is required'],
+      });
+    }
+    let stagedImageReplacement: {
+      insertedImageIds: string[];
+      priorImages: Array<{ id: string; url: string; cloudinary_id: string | null; position: number }>;
+      referencedIds: Set<string>;
+    } | null = null;
 
     // 1. Update product core fields
     if (Object.keys(productFields).length > 0) {
@@ -492,18 +507,61 @@ export class ProductRepository extends BaseRepository {
       }
     }
     if (images !== undefined) {
-      await this.anyDb.from('product_images').delete().eq('product_id', id);
-      if (images.length > 0) {
-        await this.anyDb.from('product_images').insert(
-          images.map((img, idx) => ({
-            product_id: id,
-            url: img.url,
-            alt_text: img.altText ?? null,
-            position: img.position ?? idx,
-            cloudinary_id: img.cloudinaryId ?? null,
-          }))
-        );
+      const { data: oldImages, error: loadImagesError } = await this.anyDb.from('product_images').select('id, url, cloudinary_id, position').eq('product_id', id);
+      if (loadImagesError) throw toWaqarError(loadImagesError, 'ProductRepository.update - load images');
+      const priorImages = (oldImages ?? []) as Array<{ id: string; url: string; cloudinary_id: string | null; position: number }>;
+      const { data: productRow, error: productRowError } = await this.anyDb.from('products').select('slug').eq('id', id).maybeSingle();
+      if (productRowError || !productRow) throw toWaqarError(productRowError, 'ProductRepository.update - load product slug');
+      const { data: insertedImages, error: insertImagesError } = await this.anyDb.from('product_images').insert(
+        images.map((img, idx) => ({
+          product_id: id,
+          url: img.url,
+          alt_text: img.altText ?? null,
+          position: img.position ?? idx,
+          cloudinary_id: img.cloudinaryId ?? null,
+        }))
+      ).select('id');
+      if (insertImagesError || !insertedImages || insertedImages.length !== images.length) {
+        if (insertedImages?.length) {
+          const partialIds = (insertedImages as Array<{ id: string }>).map((image) => image.id);
+          const { error: rollbackError } = await this.anyDb.from('product_images').delete().in('id', partialIds).eq('product_id', id);
+          if (rollbackError) console.error('[products] failed to roll back partially inserted image rows', rollbackError);
+        }
+        if (insertImagesError) throw toWaqarError(insertImagesError, 'ProductRepository.update - insert images');
+        throw new Error('Product image insertion did not return every saved image.');
       }
+      const insertedImageIds = (insertedImages as Array<{ id: string }>).map((image) => image.id);
+      const referencedIds = new Set<string>();
+      for (const image of priorImages) {
+        const snapshotUrls = image.url.startsWith('data:image/') ? [] : [image.url];
+        if (productRow?.slug) {
+          snapshotUrls.push(`/api/storefront/product-image/${productRow.slug}/${image.id}/0`);
+          if (image.url.startsWith('data:image/')) {
+            const hash = createHash('sha256').update(image.url).digest('hex').slice(0, 20);
+            snapshotUrls.push(`/api/storefront/product-image/${productRow.slug}/${hash}/0`);
+          }
+        }
+        const { data: orderRefs, error: orderRefsError } = await this.anyDb.from('order_items').select('id')
+          .eq('product_id', id).in('image_url', snapshotUrls).limit(1);
+        if (orderRefsError) {
+          const { error: rollbackError } = await this.anyDb.from('product_images').delete().in('id', insertedImageIds).eq('product_id', id);
+          if (rollbackError) console.error('[products] failed to roll back new image rows after order snapshot lookup failure', rollbackError);
+          throw toWaqarError(orderRefsError, 'ProductRepository.update - check order image snapshots');
+        }
+        if (orderRefs?.length) referencedIds.add(image.id);
+      }
+      // Hide the old rows while verifying the replacement. Keep their original
+      // positions so a failed final read can restore the prior gallery.
+      if (priorImages.length) {
+        const { error } = await this.anyDb.from('product_images').update({ position: -1 }).in('id', priorImages.map((image) => image.id)).eq('product_id', id);
+        if (error) {
+          const { error: rollbackError } = await this.anyDb.from('product_images').delete().in('id', insertedImageIds).eq('product_id', id);
+          if (rollbackError) console.error('[products] failed to roll back new image rows after hiding old rows failed', rollbackError);
+          throw toWaqarError(error, 'ProductRepository.update - stage old images');
+        }
+      }
+
+      stagedImageReplacement = { insertedImageIds, priorImages, referencedIds };
     }
 
     // 3. Replace fragrance notes if provided
@@ -529,6 +587,37 @@ export class ProductRepository extends BaseRepository {
           tagIds.map((tag_id) => ({ product_id: id, tag_id }))
         );
       }
+    }
+
+    if (stagedImageReplacement) {
+      const { insertedImageIds, priorImages, referencedIds } = stagedImageReplacement;
+      let updatedProduct: Product;
+      try {
+        updatedProduct = await this.findById(id);
+        const verifiedIds = new Set(updatedProduct.images.map((image) => image.id));
+        if (insertedImageIds.some((imageId) => !verifiedIds.has(imageId))) {
+          throw new Error('The saved product gallery did not contain every new image.');
+        }
+      } catch (error) {
+        const restoreResults = await Promise.all(priorImages.map((image) =>
+          this.anyDb.from('product_images').update({ position: image.position }).eq('id', image.id).eq('product_id', id),
+        ));
+        for (const result of restoreResults) {
+          if (result.error) console.error('[products] failed to restore previous gallery positions after verification failed', result.error);
+        }
+        const { error: rollbackError } = await this.anyDb.from('product_images').delete().in('id', insertedImageIds).eq('product_id', id);
+        if (rollbackError) console.error('[products] failed to remove unverified replacement image rows', rollbackError);
+        throw error;
+      }
+
+      // A successful reload is the commit point. Snapshot rows stay hidden and
+      // retained; failures cleaning up other old rows do not fail the save.
+      const obsoleteIds = priorImages.filter((image) => !referencedIds.has(image.id)).map((image) => image.id);
+      if (obsoleteIds.length) {
+        const { error } = await this.anyDb.from('product_images').delete().in('id', obsoleteIds).eq('product_id', id);
+        if (error) console.error('[products] unable to clean up obsolete product image rows after successful save', error);
+      }
+      return updatedProduct;
     }
 
     return this.findById(id);
@@ -574,7 +663,7 @@ export class ProductRepository extends BaseRepository {
 
   // ── Private helpers ──────────────────────────────────────────────────────
 
-  private async assembleProduct(data: unknown): Promise<Product> {
+  private async assembleProduct(data: unknown, useImageProxyUrls = false): Promise<Product> {
     const row = data as Record<string, unknown> & {
       categories?: Array<Record<string, unknown>> | Record<string, unknown> | null;
       id?: string;
@@ -598,6 +687,7 @@ export class ProductRepository extends BaseRepository {
       updated_at?: string;
     };
     const productId = row.id ?? '';
+    const productSlug = row.slug ?? '';
 
     // These related collections are independent; fetch them concurrently.
     const [variantResult, imageResult, noteResult, tagResult] = await Promise.all([
@@ -605,8 +695,10 @@ export class ProductRepository extends BaseRepository {
         .select('id, product_id, sku, size, concentration, price, compare_at_price, is_default, is_active, position, inventory(stock_quantity, reserved_quantity, allow_backorder)')
         .eq('product_id', productId).order('position'),
       this.db.from('product_images')
-        .select('id, product_id, url, alt_text, position, cloudinary_id, created_at')
-        .eq('product_id', productId).order('position'),
+        .select(useImageProxyUrls
+          ? 'id, product_id, alt_text, position, cloudinary_id, created_at'
+          : 'id, product_id, url, alt_text, position, cloudinary_id, created_at')
+        .eq('product_id', productId).gte('position', 0).order('position'),
       this.db.from('fragrance_notes')
         .select('id, product_id, type, name, position, created_at')
         .eq('product_id', productId).order('position'),
@@ -664,7 +756,14 @@ export class ProductRepository extends BaseRepository {
       seoTitle: row.seo_title ?? null,
       seoDescription: row.seo_description ?? null,
       variants,
-      images: (imageData ?? []).map(mapImage),
+      images: ((imageData ?? []) as unknown as Array<Record<string, unknown>>).map((image, index) =>
+        mapImage({
+          ...image,
+          url: useImageProxyUrls
+            ? productImageProxyUrl(productSlug, String(image.id ?? ''), index)
+            : String(image.url ?? ''),
+        } as unknown as ProductImageRow),
+      ),
       fragranceNotes: mapFragranceNotes(noteData ?? []),
       tags,
       createdAt: row.created_at ?? '',

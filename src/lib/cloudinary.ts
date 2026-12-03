@@ -13,6 +13,7 @@
 import { v2 as cloudinary } from 'cloudinary';
 import { env } from '@/src/lib/env';
 import { StorageError } from '@/src/lib/errors';
+import { validatedCloudinaryImage } from '@/src/lib/cloudinary-validation';
 
 // ---------------------------------------------------------------------------
 // Configuration — runs once at module load
@@ -24,6 +25,12 @@ cloudinary.config({
   api_secret: env.CLOUDINARY_API_SECRET,
   secure: true,
 });
+
+function assertCloudinaryConfigured() {
+  if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
+    throw new StorageError('Cloudinary is not configured. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET.');
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -56,6 +63,10 @@ export interface SignedUploadParams {
   cloudName: string;
   apiKey: string;
   folder: string;
+  allowedFormats: string;
+  maxFileSize: number;
+  assetFolder: string;
+  publicIdPrefix: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -67,9 +78,12 @@ export async function uploadFromUrl(
   sourceUrl: string,
   options: UploadOptions
 ): Promise<UploadedImage> {
+  assertCloudinaryConfigured();
   try {
     const result = await cloudinary.uploader.upload(sourceUrl, {
       folder: options.folder,
+      asset_folder: options.folder,
+      public_id_prefix: options.folder,
       public_id: options.publicId,
       allowed_formats: options.allowedFormats ?? ['jpg', 'jpeg', 'png', 'webp'],
       resource_type: 'image',
@@ -100,13 +114,14 @@ export async function uploadFromUrl(
  */
 export async function uploadBuffer(
   data: Buffer | string,
-  options: UploadOptions
+  options: UploadOptions & { contentType?: string }
 ): Promise<UploadedImage> {
+  assertCloudinaryConfigured();
   try {
     // Wrap Buffer in a data URI if needed
     const source =
       Buffer.isBuffer(data)
-        ? `data:image/jpeg;base64,${data.toString('base64')}`
+        ? `data:${options.contentType ?? 'image/jpeg'};base64,${data.toString('base64')}`
         : data;
 
     return uploadFromUrl(source, options);
@@ -122,6 +137,7 @@ export async function uploadBuffer(
 // ---------------------------------------------------------------------------
 
 export async function deleteImage(publicId: string): Promise<void> {
+  assertCloudinaryConfigured();
   try {
     const result = await cloudinary.uploader.destroy(publicId, {
       resource_type: 'image',
@@ -143,12 +159,19 @@ export async function deleteImage(publicId: string): Promise<void> {
 // receives the binary. Used by the admin image upload widget.
 // ---------------------------------------------------------------------------
 
-export function generateSignedUploadParams(folder: string): SignedUploadParams {
+export function generateSignedUploadParams(assetType: 'product' | 'category'): SignedUploadParams {
+  assertCloudinaryConfigured();
+  const folder = assetType === 'product' ? 'waqar/products' : 'waqar/categories';
+  const allowedFormats = 'jpg,jpeg,png,webp';
+  const maxFileSize = 10 * 1024 * 1024;
   const timestamp = Math.floor(Date.now() / 1000);
 
   const paramsToSign = {
     folder,
+    asset_folder: folder,
+    public_id_prefix: folder,
     timestamp,
+    allowed_formats: allowedFormats,
   };
 
   const signature = cloudinary.utils.api_sign_request(
@@ -162,7 +185,24 @@ export function generateSignedUploadParams(folder: string): SignedUploadParams {
     cloudName: env.CLOUDINARY_CLOUD_NAME,
     apiKey: env.CLOUDINARY_API_KEY,
     folder,
+    allowedFormats,
+    maxFileSize,
+    assetFolder: folder,
+    publicIdPrefix: folder,
   };
+}
+
+export async function verifyUploadedImage(assetType: 'product' | 'category', publicId: string) {
+  assertCloudinaryConfigured();
+  const prefix = assetType === 'product' ? 'waqar/products/' : 'waqar/categories/';
+  if (!publicId.startsWith(prefix) || publicId.length > 255) throw new StorageError('Uploaded image is outside the approved folder.');
+  const resource = await cloudinary.api.resource(publicId, { resource_type: 'image', type: 'upload' });
+  const allowed = ['jpg', 'jpeg', 'png', 'webp'];
+  const verified = validatedCloudinaryImage(resource, publicId, allowed, 10 * 1024 * 1024);
+  if (!verified) {
+    throw new StorageError('Uploaded image must be JPEG, PNG, or WebP and no larger than 10 MB.');
+  }
+  return { secureUrl: verified.secureUrl, publicId: verified.publicId };
 }
 
 // ---------------------------------------------------------------------------

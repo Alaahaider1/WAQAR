@@ -166,7 +166,10 @@ const productVariantsSchema = z.array(ProductVariantSchema).min(1, 'Add at least
   });
 
 export const ProductImageSchema = z.object({
-  url: z.string().url('Must be a valid URL'),
+  url: z.string().refine((value) => {
+    if (/^data:image\/(?:avif|gif|jpeg|png|webp);base64,/i.test(value)) return true;
+    try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; }
+  }, 'Must be an HTTP(S) image URL'),
   altText: z.string().max(255).trim().optional().or(z.literal('')),
   position: z.coerce.number().int().nonnegative().optional().default(0),
   cloudinaryId: z.string().optional().or(z.literal('')),
@@ -304,9 +307,7 @@ export type ContactMessageInput = z.infer<typeof ContactMessageSchema>;
 // ---------------------------------------------------------------------------
 
 export const ImageUploadSchema = z.object({
-  folder: z.string().regex(/^[a-z0-9/_-]+$/, 'Folder must be lowercase alphanumeric with slashes or hyphens'),
-  allowedFormats: z.array(z.enum(['jpg', 'jpeg', 'png', 'webp', 'avif'])).optional().default(['jpg', 'jpeg', 'png', 'webp']),
-  maxBytes: z.number().int().positive().optional().default(10 * 1024 * 1024),
+  assetType: z.enum(['product', 'category']),
 });
 export type ImageUploadInput = z.infer<typeof ImageUploadSchema>;
 

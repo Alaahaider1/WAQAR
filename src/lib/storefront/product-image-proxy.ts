@@ -6,11 +6,16 @@ export function productImageProxyUrl(slug: string, imageId: string, index = 0) {
   return `/api/storefront/product-image/${encodeURIComponent(slug)}/${imageId}/${index}`;
 }
 
+export function legacyHashMatchesCloudinaryPublicId(publicId: string | null | undefined, version: string) {
+  return /^[a-f0-9]{20}$/i.test(version) && Boolean(publicId?.endsWith(`/${version}`));
+}
+
 export async function resolvePublishedProductImage(
   slug: string,
   imageId: string,
   findPublishedProductId: (slug: string) => Promise<string | null>,
   findImageUrl: (productId: string, imageId: string) => Promise<string | null>,
+  allowedSupabaseOrigin?: string,
 ) {
   if (!PRODUCT_SLUG.test(slug) || !UUID.test(imageId)) return null;
 
@@ -21,8 +26,21 @@ export async function resolvePublishedProductImage(
   if (!imageUrl) return null;
 
   const match = IMAGE_DATA_URI.exec(imageUrl);
-  if (!match) return null;
+  if (!match) {
+    try {
+      const url = new URL(imageUrl);
+      if (url.protocol !== 'https:' || url.username || url.password) return null;
+      if (url.hostname === 'res.cloudinary.com') return { kind: 'cloudinary' as const, url: url.toString() };
+      if (
+        allowedSupabaseOrigin &&
+        url.origin === allowedSupabaseOrigin &&
+        url.pathname.startsWith('/storage/v1/object/public/')
+      ) {
+        return { kind: 'supabase-storage' as const, url: url.toString() };
+      }
+      return null;
+    } catch { return null; }
+  }
 
-  return { contentType: match[1].toLowerCase(), base64: match[2] };
+  return { kind: 'inline' as const, contentType: match[1].toLowerCase(), base64: match[2] };
 }
-

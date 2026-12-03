@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
     // Lazy import Cloudinary — only runs when the route is actually called
     // (not at build time / static generation)
     const { generateSignedUploadParams } = await import('@/src/lib/cloudinary');
-    const params = generateSignedUploadParams(input.folder);
+    const params = generateSignedUploadParams(input.assetType);
 
     return NextResponse.json(params, { status: 200 });
   } catch (error) {
