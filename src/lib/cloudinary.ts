@@ -14,6 +14,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import { env } from '@/src/lib/env';
 import { StorageError } from '@/src/lib/errors';
 import { validatedCloudinaryImage } from '@/src/lib/cloudinary-validation';
+import { ugcVideoSha256, validateCloudinaryVideoResource } from '@/src/lib/ugc-video-upload';
 
 // ---------------------------------------------------------------------------
 // Configuration — runs once at module load
@@ -139,6 +140,37 @@ export async function uploadBuffer(
     if (error instanceof StorageError) throw error;
     const message = error instanceof Error ? error.message : 'Upload failed';
     throw new StorageError(`Cloudinary upload failed: ${message}`);
+  }
+}
+
+/** Upload a validated video buffer using Cloudinary's video resource type. */
+export async function uploadVideoBuffer(data: Buffer, options: { folder: string; publicId: string; allowedFormats: string[]; maxBytes: number; expectedFormat: string }) {
+  assertCloudinaryConfigured();
+  if (!Buffer.isBuffer(data) || data.length === 0 || data.length > options.maxBytes) {
+    throw new StorageError('Video file is empty or exceeds the allowed size.');
+  }
+  try {
+    const result = await cloudinary.uploader.upload(
+      `data:application/octet-stream;base64,${data.toString('base64')}`,
+      { resource_type: 'video', folder: options.folder, asset_folder: options.folder, public_id: options.publicId,
+        public_id_prefix: options.folder, allowed_formats: options.allowedFormats, overwrite: false, unique_filename: false,
+        context: { source_sha256: ugcVideoSha256(data) } },
+    );
+    const verified = validateCloudinaryVideoResource(result, {
+      cloudName: env.CLOUDINARY_CLOUD_NAME,
+      folder: options.folder,
+      publicId: options.publicId,
+      expectedFormat: options.expectedFormat,
+      expectedBytes: data.length,
+      maxBytes: options.maxBytes,
+    });
+    if (!verified || !options.allowedFormats.includes(verified.format)) {
+      throw new StorageError('Cloudinary returned an invalid video asset.');
+    }
+    return verified;
+  } catch (error) {
+    if (error instanceof StorageError) throw error;
+    throw new StorageError('Cloudinary video upload failed.');
   }
 }
 

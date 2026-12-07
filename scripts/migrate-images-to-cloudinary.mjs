@@ -73,6 +73,7 @@ export async function migrateImageRecord({
   kind,
   row,
   apply = false,
+  getProductExclusion = async () => null,
   hasOrderSnapshot = async () => false,
   uploadAndVerify,
   persist,
@@ -81,6 +82,10 @@ export async function migrateImageRecord({
   if (!classification.eligible) return { status: 'skipped', reason: classification.reason, remaining: false };
 
   const source = kind === 'product' ? row.url : row.image_url;
+  if (kind === 'product') {
+    const exclusion = await getProductExclusion(row);
+    if (exclusion) return { status: 'skipped', reason: exclusion, remaining: false };
+  }
   if (kind === 'product' && await hasOrderSnapshot(row, source)) {
     return { status: 'skipped', reason: 'referenced-by-order-image-snapshot', remaining: true };
   }
@@ -123,18 +128,32 @@ function loadLocalEnv() {
 }
 
 export function parseArguments(args) {
-  const result = { apply: false, confirmProjectRef: null, batchSize: DEFAULT_BATCH_SIZE, help: false };
+  const result = { apply: false, confirmProjectRef: null, productIds: null, batchSize: DEFAULT_BATCH_SIZE, requireExistingFirstProductAsset: false, help: false };
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--apply') result.apply = true;
     else if (args[i] === '--confirm-project-ref') result.confirmProjectRef = args[++i] ?? null;
+    else if (args[i] === '--product-ids') {
+      if (result.productIds) throw new Error('--product-ids may be specified only once.');
+      const value = args[++i] ?? '';
+      const ids = value.split(',').map((id) => id.trim());
+      if (ids.length !== 5 || ids.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) || new Set(ids.map((id) => id.toLowerCase())).size !== 5) {
+        throw new Error('--product-ids requires exactly five unique UUIDs.');
+      }
+      result.productIds = ids;
+    }
     else if (args[i] === '--batch-size') {
       const size = Number(args[++i]);
       if (!Number.isInteger(size) || size < 1 || size > 5) throw new Error('--batch-size must be an integer from 1 to 5.');
       result.batchSize = size;
-    } else if (args[i] === '--help' || args[i] === '-h') result.help = true;
+    } else if (args[i] === '--require-existing-first-product-asset') result.requireExistingFirstProductAsset = true;
+    else if (args[i] === '--help' || args[i] === '-h') result.help = true;
     else throw new Error(`Unknown argument: ${args[i]}`);
   }
   if (result.apply && !result.confirmProjectRef) throw new Error('--apply requires --confirm-project-ref <project-ref>.');
+  if (result.apply && !result.productIds) throw new Error('--apply requires exactly five IDs via --product-ids.');
+  if (result.requireExistingFirstProductAsset && (!result.apply || !result.productIds)) {
+    throw new Error('--require-existing-first-product-asset requires apply mode and exactly five --product-ids.');
+  }
   return result;
 }
 
@@ -160,9 +179,17 @@ async function readCategory(db, id) {
   return data;
 }
 
-async function productHasOrderSnapshot(db, row, source) {
-  const { data: product, error: productError } = await db.from('products').select('slug').eq('id', row.product_id).maybeSingle();
-  if (productError || !product?.slug) throw new Error('Unable to safely check product order image snapshots.');
+export async function productMigrationExclusion(db, row) {
+  if (!row.product_id) return 'missing-product';
+  const { data, error } = await db.from('products').select('id, deleted_at').eq('id', row.product_id).maybeSingle();
+  if (error) throw new Error(`Unable to verify product state (${error.code ?? 'database error'}).`);
+  if (!data) return 'missing-product';
+  if (data.deleted_at) return 'soft-deleted-product';
+  return null;
+}
+
+export async function productHasOrderSnapshot(db, row, source) {
+  if (!row.product_id) throw new Error('Unable to safely check product order image snapshots without product_id.');
   const [idPattern, hashPattern] = productImageSnapshotPatterns(row.id, source);
   const { data, error } = await db.from('order_items').select('id')
     .eq('product_id', row.product_id)
@@ -209,6 +236,46 @@ function cloudinaryResource(cloudinaryClient, publicId) {
   return cloudinaryClient.api.resource(publicId, { resource_type: 'image', type: 'upload' });
 }
 
+export function cloudinaryErrorDiagnostic(error) {
+  const detail = error?.error && typeof error.error === 'object' ? error.error : error;
+  const httpStatus = Number.isInteger(detail?.http_code)
+    ? detail.http_code
+    : Number.isInteger(error?.http_code) ? error.http_code : null;
+  const rawMessage = typeof detail?.message === 'string' ? detail.message.toLowerCase() : '';
+  let message = 'Cloudinary API request failed';
+  if (httpStatus === 404 || /resource not found|not found/.test(rawMessage)) message = 'Resource not found';
+  else if (httpStatus === 401 || /invalid credentials|invalid api key|invalid signature|unauthorized/.test(rawMessage)) message = 'Authentication rejected';
+  else if (httpStatus === 403 || /forbidden|not authorized/.test(rawMessage)) message = 'Authorization rejected';
+  else if (httpStatus === 420 || httpStatus === 429) message = 'Rate limited';
+  else if (httpStatus !== null && httpStatus >= 500) message = 'Cloudinary server error';
+  else if (httpStatus === null) message = 'No HTTP response status';
+  return { httpStatus, message };
+}
+
+export function databaseErrorDiagnostic(error) {
+  const code = typeof error?.code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.code) ? error.code : null;
+  const httpStatus = Number.isInteger(error?.status) ? error.status
+    : Number.isInteger(error?.statusCode) ? error.statusCode : null;
+  const category = httpStatus === 414 ? 'request-uri-too-large'
+    : httpStatus === 413 ? 'request-body-too-large'
+      : httpStatus !== null ? 'database-http-error'
+        : code ? 'database-error' : 'database-error-without-code';
+  return { httpStatus, code, category };
+}
+
+function databaseFailure(error) {
+  const diagnostic = databaseErrorDiagnostic(error);
+  const failure = new Error(`Database update failed (${diagnostic.code ?? diagnostic.httpStatus ?? 'unknown'}).`);
+  failure.databaseDiagnostic = diagnostic;
+  return failure;
+}
+
+function cloudinaryFailure(message, error) {
+  const failure = new Error(message);
+  failure.cloudinaryDiagnostic = cloudinaryErrorDiagnostic(error);
+  return failure;
+}
+
 async function verifyDeliveryUrl(url, fetchImpl) {
   const response = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(20000) });
   const finalUrl = new URL(response.url || url);
@@ -218,17 +285,24 @@ async function verifyDeliveryUrl(url, fetchImpl) {
   }
 }
 
-async function uploadAndVerifyAsset({ source, asset, publicId, cloudinaryClient, fetchImpl, allowedSupabaseOrigin }) {
+export async function uploadAndVerifyAsset({ source, asset, publicId, cloudinaryClient, fetchImpl, allowedSupabaseOrigin, requireExisting = false }) {
   let sourceAsset = asset;
   if (!sourceAsset) sourceAsset = await downloadLegacyCategory(source, allowedSupabaseOrigin);
 
   let resource;
+  let missingResourceError;
   try {
     resource = await cloudinaryResource(cloudinaryClient, publicId);
   } catch (error) {
-    if (error?.http_code !== 404) throw new Error('Unable to check for an existing Cloudinary asset.');
+    if (cloudinaryErrorDiagnostic(error).httpStatus !== 404) {
+      throw cloudinaryFailure('Unable to check for an existing Cloudinary asset.', error);
+    }
+    missingResourceError = error;
   }
 
+  if (!resource && requireExisting) {
+    throw cloudinaryFailure('The required pre-existing Cloudinary asset was not found; no upload was attempted.', missingResourceError ?? { http_code: 404 });
+  }
   if (!resource) {
     try {
       resource = await new Promise((resolveUpload, rejectUpload) => {
@@ -243,9 +317,13 @@ async function uploadAndVerifyAsset({ source, asset, publicId, cloudinaryClient,
     } catch (error) {
       // Another resumable run may have created this deterministic ID after the
       // initial lookup. Re-read it; never overwrite or delete that asset.
-      if (error?.http_code !== 409) throw new Error('Cloudinary upload failed.');
+      if (cloudinaryErrorDiagnostic(error).httpStatus !== 409) {
+        throw cloudinaryFailure('Cloudinary upload failed.', error);
+      }
       try { resource = await cloudinaryResource(cloudinaryClient, publicId); }
-      catch { throw new Error('Unable to verify an existing Cloudinary asset after upload conflict.'); }
+      catch (lookupError) {
+        throw cloudinaryFailure('Unable to verify an existing Cloudinary asset after upload conflict.', lookupError);
+      }
     }
   }
 
@@ -255,21 +333,43 @@ async function uploadAndVerifyAsset({ source, asset, publicId, cloudinaryClient,
   return { secureUrl: verified.secureUrl, publicId: verified.publicId };
 }
 
-async function persistMigratedAsset({ db, kind, row, source, asset }) {
+export async function persistMigratedAsset({ db, kind, row, source, asset }) {
   const update = kind === 'product'
-    ? await db.from('product_images')
-      .update({ url: asset.secureUrl, cloudinary_id: asset.publicId })
-      .eq('id', row.id).eq('product_id', row.product_id).is('cloudinary_id', null).select('id')
+    ? await db.rpc('persist_cloudinary_product_image', {
+      p_image_id: row.id,
+      p_product_id: row.product_id,
+      p_source_sha256: createHash('sha256').update(source).digest('hex'),
+      p_cloudinary_url: asset.secureUrl,
+      p_cloudinary_id: asset.publicId,
+    })
     : await db.from('categories')
       .update({ image_url: asset.secureUrl }).eq('id', row.id).eq('image_url', source).select('id');
-  if (update.error) throw new Error(`Database update failed (${update.error.code ?? 'database error'}).`);
-  return Boolean(update.data?.length);
+  if (update.error) throw databaseFailure(update.error);
+  if (kind !== 'product') return Boolean(update.data?.length);
+  if (update.data !== true) return false;
+
+  const verification = await db.from('product_images')
+    .select('id, product_id, url, cloudinary_id')
+    .eq('id', row.id)
+    .eq('product_id', row.product_id)
+    .maybeSingle();
+  if (verification.error) throw databaseFailure(verification.error);
+  if (verification.data?.id !== row.id || verification.data?.product_id !== row.product_id ||
+      verification.data?.url !== asset.secureUrl || verification.data?.cloudinary_id !== asset.publicId) {
+    const failure = new Error('Database image verification failed after persistence.');
+    failure.databaseDiagnostic = { httpStatus: null, code: null, category: 'persistence-verification-failed' };
+    throw failure;
+  }
+  return true;
 }
 
-async function processTable({ db, kind, table, apply, batchSize, allowedSupabaseOrigin, cloudinaryClient, fetchImpl, logger, summary }) {
+async function processTable({ db, kind, table, apply, batchSize, recordIds, requireExistingFirstProductAsset = false, allowedSupabaseOrigin, cloudinaryClient, fetchImpl, logger, summary }) {
   let cursor = null;
+  let selectedIndex = 0;
   while (true) {
-    const ids = await readIdBatch(db, table, cursor, batchSize);
+    const ids = recordIds
+      ? recordIds.slice(selectedIndex, selectedIndex + batchSize).map((id) => ({ id }))
+      : await readIdBatch(db, table, cursor, batchSize);
     if (ids.length === 0) break;
     for (const { id } of ids) {
       cursor = id;
@@ -281,8 +381,9 @@ async function processTable({ db, kind, table, apply, batchSize, allowedSupabase
           kind,
           row,
           apply,
+          getProductExclusion: kind === 'product' ? (item) => productMigrationExclusion(db, item) : undefined,
           hasOrderSnapshot: kind === 'product' ? (item, source) => productHasOrderSnapshot(db, item, source) : undefined,
-          uploadAndVerify: (args) => uploadAndVerifyAsset({ ...args, cloudinaryClient, fetchImpl, allowedSupabaseOrigin }),
+          uploadAndVerify: (args) => uploadAndVerifyAsset({ ...args, requireExisting: requireExistingFirstProductAsset && id === recordIds?.[0], cloudinaryClient, fetchImpl, allowedSupabaseOrigin }),
           persist: (args) => persistMigratedAsset({ ...args, db }),
         });
         recordMigrationOutcome(summary, outcome);
@@ -291,24 +392,43 @@ async function processTable({ db, kind, table, apply, batchSize, allowedSupabase
         recordMigrationOutcome(summary, { status: 'failed', remaining: row ? classifyImageRecord(kind, row).eligible : true });
         // Never log exception text from external services; logs contain only
         // identifiers and error class names, never credentials or image bytes.
-        logger(JSON.stringify({ kind, record: id, status: 'failed', errorType: error instanceof Error ? error.name : 'UnknownError' }));
+        logger(JSON.stringify({
+          kind,
+          record: id,
+          status: 'failed',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+          diagnostic: error?.cloudinaryDiagnostic ?? error?.databaseDiagnostic ?? null,
+        }));
+        if (apply) throw new Error('Migration stopped after the first failed record.');
       }
+    }
+    if (recordIds) {
+      selectedIndex += ids.length;
+      if (selectedIndex >= recordIds.length) break;
+      continue;
     }
     if (ids.length < batchSize) break;
   }
 }
 
-export async function runImageMigration({ db, cloudinaryClient, apply = false, batchSize = DEFAULT_BATCH_SIZE, fetchImpl = fetch, logger = console.log, allowedSupabaseOrigin }) {
+export async function runImageMigration({ db, cloudinaryClient, apply = false, productIds, batchSize = DEFAULT_BATCH_SIZE, requireExistingFirstProductAsset = false, fetchImpl = fetch, logger = console.log, allowedSupabaseOrigin }) {
+  if (apply && (!Array.isArray(productIds) || productIds.length !== 5 || new Set(productIds.map((id) => String(id).toLowerCase())).size !== 5 || productIds.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)))) {
+    throw new Error('Apply mode requires exactly five unique product image UUIDs.');
+  }
+  if (requireExistingFirstProductAsset && (!apply || !Array.isArray(productIds) || productIds.length !== 5)) {
+    throw new Error('Requiring the first existing asset requires apply mode with exactly five product image UUIDs.');
+  }
   const summary = createMigrationSummary();
   const permittedOrigin = allowedSupabaseOrigin ?? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin;
-  await processTable({ db, kind: 'product', table: 'product_images', apply, batchSize, allowedSupabaseOrigin: permittedOrigin, cloudinaryClient, fetchImpl, logger, summary });
-  await processTable({ db, kind: 'category', table: 'categories', apply, batchSize, allowedSupabaseOrigin: permittedOrigin, cloudinaryClient, fetchImpl, logger, summary });
+  await processTable({ db, kind: 'product', table: 'product_images', apply, batchSize, recordIds: productIds, requireExistingFirstProductAsset, allowedSupabaseOrigin: permittedOrigin, cloudinaryClient, fetchImpl, logger, summary });
+  if (!productIds) await processTable({ db, kind: 'category', table: 'categories', apply, batchSize, allowedSupabaseOrigin: permittedOrigin, cloudinaryClient, fetchImpl, logger, summary });
   return summary;
 }
 
 function printHelp() {
   console.log('Dry-run (default): node --experimental-strip-types scripts/migrate-images-to-cloudinary.mjs');
-  console.log('Apply after review: node --experimental-strip-types scripts/migrate-images-to-cloudinary.mjs --apply --confirm-project-ref <project-ref>');
+  console.log('Apply exactly five products: node --experimental-strip-types scripts/migrate-images-to-cloudinary.mjs --apply --confirm-project-ref <project-ref> --product-ids <uuid1,uuid2,uuid3,uuid4,uuid5>');
+  console.log('Require the first product asset to exist already: add --require-existing-first-product-asset.');
   console.log('Optional row-ID batch size: --batch-size 1..5 (image bytes are always loaded one row at a time).');
 }
 
@@ -357,12 +477,12 @@ async function main() {
   if (args.apply) cloudinary.config({ cloud_name: cloudName, api_key: cloudKey, api_secret: cloudSecret, secure: true });
   const summary = createMigrationSummary();
   const log = (message) => console.log(message);
-  log(JSON.stringify({ mode: args.apply ? 'apply' : 'dry-run', batchSize: args.batchSize, note: 'Historical order snapshots and source image rows are never modified or deleted.' }));
+  log(JSON.stringify({ mode: args.apply ? 'apply' : 'dry-run', batchSize: args.batchSize, selectedProductIds: args.productIds, categoriesIncluded: !args.productIds, note: 'Historical order snapshots and source image rows are never modified or deleted.' }));
 
   try {
     const allowedSupabaseOrigin = supabaseOrigin;
-    await processTable({ db, kind: 'product', table: 'product_images', apply: args.apply, batchSize: args.batchSize, allowedSupabaseOrigin, cloudinaryClient: cloudinary, fetchImpl: fetch, logger: log, summary });
-    await processTable({ db, kind: 'category', table: 'categories', apply: args.apply, batchSize: args.batchSize, allowedSupabaseOrigin, cloudinaryClient: cloudinary, fetchImpl: fetch, logger: log, summary });
+    await processTable({ db, kind: 'product', table: 'product_images', apply: args.apply, batchSize: args.batchSize, recordIds: args.productIds, requireExistingFirstProductAsset: args.requireExistingFirstProductAsset, allowedSupabaseOrigin, cloudinaryClient: cloudinary, fetchImpl: fetch, logger: log, summary });
+    if (!args.productIds) await processTable({ db, kind: 'category', table: 'categories', apply: args.apply, batchSize: args.batchSize, allowedSupabaseOrigin, cloudinaryClient: cloudinary, fetchImpl: fetch, logger: log, summary });
     log(JSON.stringify({ mode: args.apply ? 'apply' : 'dry-run', ...summary }));
     if (args.apply && summary.failed > 0) process.exitCode = 1;
   } catch (error) {

@@ -1,12 +1,11 @@
-﻿'use client';
+'use client';
 
 import { useRef, useState, useTransition } from 'react';
 import { Check, Pencil, Plus, Trash2, Upload, Video } from 'lucide-react';
-import { createUgcVideoAction, createUgcVideoUploadTargetAction, deleteUgcVideoAction, updateUgcVideoAction } from '@/src/actions/ugc-video.actions';
+import { createUgcVideoAction, deleteUgcVideoAction, updateUgcVideoAction } from '@/src/actions/ugc-video.actions';
 import { toast } from '@/components/ui/Toast';
 import { useRouter } from 'next/navigation';
 import type { AdminUgcVideo } from '@/src/types/domain';
-import { createBrowserClient } from '@/src/lib/supabase/client';
 
 const S = { d:{fontFamily:"'Cormorant Garamond',Georgia,serif"}, b:{fontFamily:"'DM Sans',system-ui,sans-serif"}, m:{fontFamily:"'DM Mono',monospace"} } as const;
 type Form = { videoUrl: string; customerName: string; caption: string; position: number; isVisible: boolean };
@@ -14,7 +13,6 @@ const blank: Form = { videoUrl:'', customerName:'', caption:'', position:0, isVi
 const input: React.CSSProperties = { width:'100%', boxSizing:'border-box', padding:'10px 12px', border:'1px solid #EDE8DC', background:'#FAFAF7', color:'#1A1A18', outline:'none', ...S.b, fontSize:13 };
 const isSupportedVideo = (file: File) => file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name);
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
-const UGC_BUCKET = 'ugc-videos';
 
 function VideoForm({ initial = blank, submitLabel, onSave, onCancel }: { initial?: Form; submitLabel: string; onSave: (value: Form) => Promise<boolean>; onCancel: () => void }) {
   const [form, setForm] = useState(initial);
@@ -22,15 +20,7 @@ function VideoForm({ initial = blank, submitLabel, onSave, onCancel }: { initial
   const [pending, startTransition] = useTransition();
   const fileRef = useRef<HTMLInputElement>(null);
   const uploadingRef = useRef(false);
-  const uploadedRef = useRef<{ path: string } | null>(null);
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm(current => ({ ...current, [key]: value }));
-  const removeUploadedFile = async () => {
-    const uploaded = uploadedRef.current;
-    uploadedRef.current = null;
-    if (!uploaded) return;
-    const { error } = await createBrowserClient().storage.from(UGC_BUCKET).remove([uploaded.path]);
-    if (error) console.error('[ugc-videos] unable to clean up unsaved upload', error);
-  };
   const upload = async (file: File) => {
     if (uploadingRef.current || pending) return;
     if (!(file instanceof File)) { toast.error('UGC upload failed: selected value is not a file.'); return; }
@@ -40,16 +30,13 @@ function VideoForm({ initial = blank, submitLabel, onSave, onCancel }: { initial
     uploadingRef.current = true;
     setUploading(true);
     try {
-      const target = await createUgcVideoUploadTargetAction(file.name, file.type, file.size);
-      if (!target.success) throw new Error(target.error);
-      const storage = createBrowserClient().storage.from(UGC_BUCKET);
-      const { error } = await storage.uploadToSignedUrl(target.data.path, target.data.token, file, { contentType: target.data.contentType, cacheControl: '31536000' });
-      if (error) throw error;
-      const { data } = storage.getPublicUrl(target.data.path);
-      if (!data.publicUrl) throw new Error('Public UGC URL was not created');
-      await removeUploadedFile();
-      uploadedRef.current = { path: target.data.path };
-      setForm(current => ({ ...current, videoUrl: data.publicUrl }));
+      const body = new FormData(); body.set('video', file);
+      const response = await fetch('/api/admin/ugc-videos/upload', { method: 'POST', body });
+      const result = await response.json();
+      if (!response.ok || !result.success || typeof result.data?.videoUrl !== 'string') {
+        throw new Error(result.error ?? 'Video upload failed');
+      }
+      setForm(current => ({ ...current, videoUrl: result.data.videoUrl }));
       toast.success('Video uploaded. Add its details and save.');
     } catch (error) { toast.error(error instanceof Error ? error.message : 'Video upload failed'); }
     finally { uploadingRef.current = false; setUploading(false); }
@@ -58,23 +45,21 @@ function VideoForm({ initial = blank, submitLabel, onSave, onCancel }: { initial
     if (uploadingRef.current || pending) return;
     if (!form.videoUrl) { toast.error('Upload a video before saving.'); return; }
     startTransition(() => { void (async () => {
-      if (await onSave(form)) uploadedRef.current = null;
-      else {
-        await removeUploadedFile();
-        setForm(current => ({ ...current, videoUrl: initial.videoUrl ?? '' }));
-      }
+      // Keep a successfully uploaded asset selected if database persistence fails,
+      // so the admin can retry without uploading another copy.
+      await onSave(form);
     })(); });
   };
   return <div style={{ display:'grid', gap:12 }}>
     <div>
       <label style={{ ...S.m, fontSize:9, letterSpacing:'.16em', textTransform:'uppercase', color:'#6B6B63', display:'block', marginBottom:6 }}>Video *</label>
-      {form.videoUrl ? <div style={{ display:'flex', gap:10, alignItems:'center' }}><video src={form.videoUrl} controls preload="metadata" style={{ width:100, height:120, objectFit:'cover', background:'#1A1A18' }} /><button type="button" disabled={uploading||pending} onClick={() => fileRef.current?.click()} style={{ ...input, width:'auto', cursor:'pointer' }}>{uploading ? 'Uploading…' : 'Replace video'}</button></div> : <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading||pending} style={{ width:'100%', minHeight:100, border:'1px dashed #B8965A', background:'#F5F0E8', cursor:'pointer', color:'#6B6B63', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:8 }}><Upload size={18} color="#B8965A" /><span style={{ ...S.m, fontSize:9, letterSpacing:'.14em', textTransform:'uppercase' }}>{uploading ? 'Uploading…' : 'Upload UGC video'}</span></button>}
+      {form.videoUrl ? <div style={{ display:'flex', gap:10, alignItems:'center' }}><video src={form.videoUrl} controls preload="metadata" style={{ width:100, height:120, objectFit:'cover', background:'#1A1A18' }} /><button type="button" disabled={uploading||pending} onClick={() => fileRef.current?.click()} style={{ ...input, width:'auto', cursor:'pointer' }}>{uploading ? 'Uploading...' : 'Replace video'}</button></div> : <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading||pending} style={{ width:'100%', minHeight:100, border:'1px dashed #B8965A', background:'#F5F0E8', cursor:'pointer', color:'#6B6B63', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:8 }}><Upload size={18} color="#B8965A" /><span style={{ ...S.m, fontSize:9, letterSpacing:'.14em', textTransform:'uppercase' }}>{uploading ? 'Uploading...' : 'Upload UGC video'}</span></button>}
       <input ref={fileRef} type="file" accept="video/*,.mp4,.webm,.mov" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }} hidden />
     </div>
     <div className="ugc-admin-grid"><div><label style={{...S.m,fontSize:9,letterSpacing:'.16em',textTransform:'uppercase',color:'#6B6B63',display:'block',marginBottom:6}}>Customer name</label><input value={form.customerName} onChange={e=>set('customerName',e.target.value)} style={input} /></div><div><label style={{...S.m,fontSize:9,letterSpacing:'.16em',textTransform:'uppercase',color:'#6B6B63',display:'block',marginBottom:6}}>Display order</label><input type="number" min="0" value={form.position} onChange={e=>set('position',Number(e.target.value))} style={input} /></div></div>
     <div><label style={{...S.m,fontSize:9,letterSpacing:'.16em',textTransform:'uppercase',color:'#6B6B63',display:'block',marginBottom:6}}>Caption</label><textarea value={form.caption} maxLength={280} rows={3} onChange={e=>set('caption',e.target.value)} style={{...input,resize:'vertical'}} /></div>
     <button type="button" onClick={()=>set('isVisible',!form.isVisible)} style={{ ...input, cursor:'pointer', textAlign:'left', color:form.isVisible?'#B8965A':'#6B6B63' }}>{form.isVisible ? 'Visible on storefront' : 'Hidden from storefront'}</button>
-    <div style={{ display:'flex', justifyContent:'flex-end', gap:8 }}><button type="button" disabled={uploading||pending} onClick={() => { void removeUploadedFile().finally(onCancel); }} style={{padding:'9px 15px',border:'1px solid #EDE8DC',background:'#F5F0E8',cursor:'pointer',...S.m,fontSize:9,textTransform:'uppercase',letterSpacing:'.12em'}}>Cancel</button><button type="button" disabled={pending||uploading} onClick={submit} style={{padding:'9px 15px',border:0,background:'#1A1A18',color:'#FAFAF7',cursor:'pointer',...S.m,fontSize:9,textTransform:'uppercase',letterSpacing:'.12em'}}><Check size={12} /> {pending?'Savingâ€¦':submitLabel}</button></div>
+    <div style={{ display:'flex', justifyContent:'flex-end', gap:8 }}><button type="button" disabled={uploading||pending} onClick={onCancel} style={{padding:'9px 15px',border:'1px solid #EDE8DC',background:'#F5F0E8',cursor:'pointer',...S.m,fontSize:9,textTransform:'uppercase',letterSpacing:'.12em'}}>Cancel</button><button type="button" disabled={pending||uploading} onClick={submit} style={{padding:'9px 15px',border:0,background:'#1A1A18',color:'#FAFAF7',cursor:'pointer',...S.m,fontSize:9,textTransform:'uppercase',letterSpacing:'.12em'}}><Check size={12} /> {pending?'Saving…':submitLabel}</button></div>
     <style>{` .ugc-admin-grid { display:grid; grid-template-columns:1fr 130px; gap:12px; } @media(max-width:560px){.ugc-admin-grid{grid-template-columns:1fr;}} `}</style>
   </div>;
 }
@@ -171,7 +156,7 @@ export function UgcVideosClient({ initialVideos }: { initialVideos: AdminUgcVide
         </div>
 
         {deleting === video.id && <div role="alertdialog" aria-label="Confirm UGC video deletion" style={{ display: 'grid', gap: 10, margin: '0 14px 14px', padding: 12, border: '1px solid #E8B7B2', background: '#FFF8F7' }}>
-          <span style={{ ...S.b, fontSize: 12, lineHeight: 1.5, color: '#6B2824' }}>Delete this UGC video? The video file and its testimonial data will be permanently removed.</span>
+          <span style={{ ...S.b, fontSize: 12, lineHeight: 1.5, color: '#6B2824' }}>Delete this UGC video entry? The source media file will be kept for recovery.</span>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" onClick={() => setDeleting(null)} style={{ border: '1px solid #EDE8DC', background: '#FAFAF7', padding: '8px 12px', cursor: 'pointer', ...S.m, fontSize: 10, textTransform: 'uppercase' }}>Cancel</button>
             <button type="button" onClick={() => void remove(video.id)} style={{ border: 0, background: '#A22', color: '#fff', padding: '8px 12px', cursor: 'pointer', ...S.m, fontSize: 10, fontWeight: 600, textTransform: 'uppercase' }}>Confirm delete</button>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isManagedUgcStoragePath, ugcStoragePathFromPublicUrl } from '../src/lib/ugc-video-storage.ts';
 
@@ -34,18 +34,22 @@ test('UGC browser payloads exclude Storage paths and audit timestamps', () => {
   assert.match(adminPage, /await requireAdmin\(\)/);
 });
 
-test('UGC videos use an admin-authorized signed target and upload bytes directly to Storage', () => {
+test('new UGC video uploads go through an admin-authorized server route to Cloudinary', () => {
   const client = readFileSync(new URL('../app/admin/ugc-videos/UgcVideosClient.tsx', import.meta.url), 'utf8');
   const actions = readFileSync(new URL('../src/actions/ugc-video.actions.ts', import.meta.url), 'utf8');
-  assert.equal(existsSync(new URL('../app/api/admin/ugc-videos/upload/route.ts', import.meta.url)), false);
-  assert.match(client, /createBrowserClient\(\)\.storage\.from\(UGC_BUCKET\)/);
-  assert.match(client, /createUgcVideoUploadTargetAction\(file\.name, file\.type, file\.size\)/);
-  assert.match(client, /storage\.uploadToSignedUrl\(target\.data\.path, target\.data\.token, file/);
+  const route = readFileSync(new URL('../app/api/admin/ugc-videos/upload/route.ts', import.meta.url), 'utf8');
+  const upload = readFileSync(new URL('../src/lib/ugc-video-upload.ts', import.meta.url), 'utf8');
+  const cloudinary = readFileSync(new URL('../src/lib/cloudinary.ts', import.meta.url), 'utf8');
+  assert.match(client, /fetch\('\/api\/admin\/ugc-videos\/upload'/);
+  assert.match(route, /authorize: \(\) => requireAdmin\(\)/);
+  assert.match(upload, /await dependencies\.authorize\(\)/);
+  assert.match(route, /uploadVideoBuffer/);
+  assert.match(upload, /file\.size > MAX_UGC_VIDEO_BYTES/);
   assert.match(client, /50 \* 1024 \* 1024/);
-  assert.match(actions, /await requireAdmin\(\)[\s\S]*?fileSize > MAX_VIDEO_BYTES/);
-  assert.match(actions, /const path = `uploads\/\$\{new Date\(\)\.toISOString\(\)\.slice\(0, 10\)\}\/\$\{crypto\.randomUUID\(\)\}/);
-  assert.match(actions, /createSignedUploadUrl\(path, \{ upsert: false \}\)/);
-  assert.doesNotMatch(client, /fetch\(['"]\/api\/admin\/ugc-videos\/upload/);
+  assert.match(actions, /await requireAdmin\(\)/);
+  assert.match(actions, /ugcMediaIdFromPublicUrl/);
+  assert.match(cloudinary, /resource_type: 'video'/);
+  assert.match(cloudinary, /validateCloudinaryVideoResource\(result/);
   assert.doesNotMatch(client, /SUPABASE_SERVICE_ROLE_KEY|createAdminClient/);
   assert.doesNotMatch(client, /storagePath|storage_path/);
 });
@@ -61,7 +65,7 @@ test('UGC admin cards render full-width Edit and Delete actions with safe confir
   assert.match(client, /> DELETE<\/button>/);
   assert.match(client, /cardAction\('Delete', '#B33'\)/);
   assert.match(client, /width: '100%', boxSizing: 'border-box', gap: 8, padding: '0 14px 14px'/);
-  assert.match(client, /Delete this UGC video\? The video file and its testimonial data will be permanently removed\./);
+  assert.match(client, /Delete this UGC video entry\? The source media file will be kept for recovery\./);
   assert.match(client, /role="alertdialog"/);
   assert.match(client, /deleteUgcVideoAction\(id\)/);
   assert.match(client, /router\.refresh\(\)/);
@@ -74,9 +78,10 @@ test('every UGC server action checks admin before privileged work', () => {
   const deletion = actions.slice(actions.indexOf('export async function deleteUgcVideoAction'));
   assert.ok(deletion.indexOf('await requireAdmin()') < deletion.indexOf('createAdminClient()'));
   assert.match(deletion, /validate\(VideoIdSchema, rawId\)/);
-  assert.match(deletion, /await removeStoredVideo\(video\.storagePath\)/);
+  assert.match(deletion, /Deleting the testimonial row must not implicitly delete its source media/);
+  assert.doesNotMatch(deletion, /storage\.from\(.*\)\.remove|deleteVideo\(/);
   assert.match(deletion, /await repo\.delete\(id\)/);
-  assert.match(actions, /error\.statusCode !== '404'/);
+  assert.match(actions, /source media/);
 });
 
 test('UGC production failures are sanitized before returning to clients', () => {

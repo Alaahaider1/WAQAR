@@ -7,11 +7,10 @@ import { createAdminClient } from '@/src/lib/supabase/admin';
 import { env } from '@/src/lib/env';
 import { UgcVideoRepository } from '@/src/repositories/ugc-video.repository';
 import { validate, UgcVideoSchema } from '@/src/validations';
-import { actionSuccess, AuthError, ForbiddenError, NotFoundError, ValidationError, WaqarError } from '@/src/lib/errors';
+import { actionSuccess, AuthError, ForbiddenError, NotFoundError, ValidationError } from '@/src/lib/errors';
 import type { ActionResult } from '@/src/lib/errors';
-import { isManagedUgcStoragePath, ugcStoragePathFromPublicUrl } from '@/src/lib/ugc-video-storage';
+import { InvalidUgcVideoReferenceError, saveUgcVideoReference, ugcMediaIdFromPublicUrl } from '@/src/lib/ugc-video-upload';
 
-const UGC_BUCKET = 'ugc-videos';
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const VIDEO_EXTENSIONS: Record<string, string> = {
   'video/mp4': 'mp4', 'application/mp4': 'mp4', 'video/x-m4v': 'mp4',
@@ -33,29 +32,24 @@ function safeFailure(error: unknown, fallback: string): Extract<ActionResult<nev
     return { success: false, error: error.message, code: error.code, fieldErrors: error.fieldErrors };
   }
   if (error instanceof NotFoundError) return { success: false, error: 'UGC video not found.', code: 'NOT_FOUND' };
+  if (error instanceof InvalidUgcVideoReferenceError) {
+    return { success: false, error: error.message, code: 'VALIDATION_ERROR' };
+  }
   console.error('[ugc-videos] server operation failed', error);
   return { success: false, error: fallback, code: 'UGC_OPERATION_FAILED' };
 }
 
-function requireManagedPath(videoUrl: string): string {
-  const path = ugcStoragePathFromPublicUrl(videoUrl, env.NEXT_PUBLIC_SUPABASE_URL);
-  if (!path) throw new ValidationError('Choose a video uploaded to Supabase Storage.');
-  return path;
-}
-
-async function removeStoredVideo(path: string): Promise<void> {
-  if (!isManagedUgcStoragePath(path)) return;
-  const { error } = await createAdminClient().storage.from(UGC_BUCKET).remove([path]);
-  // Supabase Storage remove is idempotent for missing objects. Treat explicit
-  // not-found responses the same way to allow cleanup of stale database rows.
-  if (error && error.statusCode !== '404') throw error;
+function managedMediaId(videoUrl: string): string {
+  const mediaId = ugcMediaIdFromPublicUrl(videoUrl, env.NEXT_PUBLIC_SUPABASE_URL, env.CLOUDINARY_CLOUD_NAME);
+  if (!mediaId) throw new ValidationError('Choose a video uploaded to Cloudinary or Supabase Storage.');
+  return mediaId;
 }
 
 export async function createUgcVideoUploadTargetAction(
   fileName: string,
   fileType: string,
   fileSize: number,
-): Promise<ActionResult<{ path: string; token: string; contentType: string }>> {
+): Promise<ActionResult<{ fileName: string; contentType: string; maxBytes: number }>> {
   try {
     await requireAdmin();
     if (!Number.isFinite(fileSize) || fileSize <= 0) throw new ValidationError('Please select a video file.');
@@ -65,10 +59,7 @@ export async function createUgcVideoUploadTargetAction(
       ?? fileName.toLowerCase().match(/\.(mp4|webm|mov)$/)?.[1];
     if (!extension || !MIME_BY_EXTENSION[extension]) throw new ValidationError('Upload an MP4, WebM, or MOV video file.');
 
-    const path = `uploads/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.${extension}`;
-    const { data, error } = await createAdminClient().storage.from(UGC_BUCKET).createSignedUploadUrl(path, { upsert: false });
-    if (error) throw error;
-    return actionSuccess({ path: data.path, token: data.token, contentType: MIME_BY_EXTENSION[extension] });
+    return actionSuccess({ fileName, contentType: MIME_BY_EXTENSION[extension], maxBytes: MAX_VIDEO_BYTES });
   } catch (error) {
     return safeFailure(error, 'Could not prepare the video upload. Please try again.');
   }
@@ -78,8 +69,9 @@ export async function createUgcVideoAction(rawData: unknown): Promise<ActionResu
   try {
     await requireAdmin();
     const input = validate(UgcVideoSchema, rawData);
-    const storagePath = requireManagedPath(input.videoUrl);
-    await new UgcVideoRepository(createAdminClient()).create(input, storagePath);
+    const repo = new UgcVideoRepository(createAdminClient());
+    await saveUgcVideoReference(input.videoUrl, env.NEXT_PUBLIC_SUPABASE_URL, env.CLOUDINARY_CLOUD_NAME,
+      (storagePath) => repo.create(input, storagePath));
     revalidate();
     return actionSuccess(undefined);
   } catch (error) {
@@ -97,16 +89,10 @@ export async function updateUgcVideoAction(rawId: string, rawData: unknown): Pro
     const videoUrl = input.videoUrl ?? existing.videoUrl;
     const storagePath = videoUrl === existing.videoUrl
       ? existing.storagePath
-      : requireManagedPath(videoUrl);
+      : managedMediaId(videoUrl);
 
     await repo.update(id, input, storagePath);
-    if (videoUrl !== existing.videoUrl && isManagedUgcStoragePath(existing.storagePath)) {
-      try {
-        await removeStoredVideo(existing.storagePath);
-      } catch (error) {
-        console.error('[ugc-videos] unable to remove replaced storage file', error);
-      }
-    }
+    // Keep the replaced source object/asset intact for rollback and safe retries.
     revalidate();
     return actionSuccess(undefined);
   } catch (error) {
@@ -119,13 +105,7 @@ export async function deleteUgcVideoAction(rawId: string): Promise<ActionResult<
     await requireAdmin();
     const id = validate(VideoIdSchema, rawId);
     const repo = new UgcVideoRepository(createAdminClient());
-    const video = await repo.findById(id);
-    try {
-      await removeStoredVideo(video.storagePath);
-    } catch (error) {
-      console.error('[ugc-videos] unable to remove storage file during delete', error);
-      throw new WaqarError('UGC video could not be deleted. Please try again.', 'UGC_DELETE_FAILED', 500);
-    }
+    // Deleting the testimonial row must not implicitly delete its source media.
     await repo.delete(id);
     revalidate();
     return actionSuccess(undefined);
