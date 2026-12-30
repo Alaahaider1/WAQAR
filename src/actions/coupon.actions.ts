@@ -10,7 +10,7 @@ import { requireAdmin } from '@/src/lib/auth/guards';
 import { createAdminClient } from '@/src/lib/supabase/admin';
 import { createServerClient } from '@/src/lib/supabase/server';
 import { CouponRepository } from '@/src/repositories/coupon.repository';
-import { validate, CouponSchema } from '@/src/validations';
+import { validate, CouponSchema, UpdateCouponSchema } from '@/src/validations';
 import { actionSuccess, actionError, WaqarError } from '@/src/lib/errors';
 import type { ActionResult } from '@/src/lib/errors';
 import type { Coupon } from '@/src/types/domain';
@@ -36,7 +36,7 @@ export async function createCouponAction(rawData: unknown): Promise<ActionResult
 export async function updateCouponAction(id: string, rawData: unknown): Promise<ActionResult<Coupon>> {
   try {
     await requireAdmin();
-    const input = validate(CouponSchema.partial(), rawData);
+    const input = validate(UpdateCouponSchema, rawData);
     const db = createAdminClient();
     const coupon = await new CouponRepository(db).update(id, input);
     revalidate();
